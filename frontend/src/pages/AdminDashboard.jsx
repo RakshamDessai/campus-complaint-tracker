@@ -264,7 +264,7 @@ export default function AdminDashboard() {
                   </td>
                   <td className="py-3 px-4 text-right">
                     <Link
-                      to={`/student/complaints/${t.complaint_id || t.Complaint_ID}`}
+                      to={`/complaints/${t.complaint_id || t.Complaint_ID}`}
                       className="text-blue-600 font-semibold hover:underline"
                     >
                       Audit &rarr;

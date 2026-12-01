@@ -37,7 +37,7 @@ export default function StaffTicketAction() {
     ? `${profile.first_name} ${profile.last_name} (${profile.designation})`
     : 'Staff Technician';
 
-  const ticket = complaints.find(c => String(c.Complaint_ID) === String(id)) || complaints[0];
+  const ticket = complaints.find(c => String(c.Complaint_ID || c.complaint_id) === String(id));
 
   const handleStartWork = async () => {
     setIsUpdating(true);
@@ -207,7 +207,7 @@ export default function StaffTicketAction() {
           </div>
 
           <Link
-            to={`/student/complaints/${ticket.Complaint_ID}/timeline`}
+            to={`/complaints/${ticket.Complaint_ID}/timeline`}
             className="text-xs font-semibold text-blue-600 hover:underline flex items-center gap-1"
           >
             <span>Inspect Live Status Timeline &rarr;</span>

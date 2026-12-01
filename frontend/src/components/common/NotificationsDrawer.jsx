@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Bell, AlertTriangle, CheckCircle2, Wrench, Clock, Trash2, ArrowRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useComplaints } from '../../context/ComplaintContext';
 import { useToast } from '../../context/ToastContext';
+import { markNotificationsRead } from '../../lib/db';
 
 export default function NotificationsDrawer({ isOpen, onClose }) {
   const { complaints } = useComplaints();
@@ -11,45 +12,62 @@ export default function NotificationsDrawer({ isOpen, onClose }) {
   const [filter, setFilter] = useState('All');
   const [clearedIds, setClearedIds] = useState([]);
 
-  // Build notifications from complaints
-  const notifications = [
-    {
-      id: 'notif-1',
-      type: 'escalation',
-      title: 'SLA Escalation Warning',
-      time: '15m ago',
-      ticketId: 'CMP-2026-072',
-      message: 'Wi-Fi AP disconnections in Mandovi Hostel exceeded 72h SLA. Auto-escalated to Chief Administration.',
-      badge: 'Critical Escalation'
-    },
-    {
-      id: 'notif-2',
-      type: 'assigned',
-      title: 'Technician Assigned',
-      time: '45m ago',
-      ticketId: 'CMP-2026-081',
-      message: 'Plumber Kailash Prasad has been dispatched to Room B-204 for faucet water leakage repair.',
-      badge: 'Work Order Active'
-    },
-    {
-      id: 'notif-3',
-      type: 'resolved',
-      title: 'Complaint Resolved',
-      time: '2h ago',
-      ticketId: 'CMP-2026-068',
-      message: 'Mess Hall cooler water filter successfully replaced. Please provide your student feedback rating.',
-      badge: 'Resolved'
-    },
-    {
-      id: 'notif-4',
-      type: 'assigned',
-      title: 'Scheduled Electrical Maintenance',
-      time: '4h ago',
-      ticketId: 'CMP-2026-084',
-      message: 'Electrician Vinod Sawant scheduled room inspection for study desk light sparking.',
-      badge: 'In-Progress'
-    }
-  ].filter(n => !clearedIds.includes(n.id));
+  // Build real-time notifications from live complaints in context
+  const notifications = useMemo(() => {
+    const list = [];
+    (complaints || []).slice(0, 12).forEach((c) => {
+      const id = c.Complaint_ID || c.complaint_id;
+      const status = c.Status || c.status;
+      const title = c.Title || c.title || c.description || 'Campus Grievance';
+      const room = c.Room_No || c.room_no || 'Campus';
+      const staff = c.Assigned_Staff || c.assigned_staff;
+      const isEscalated = c.Is_Escalated || c.is_escalated || status === 'Escalated';
+      const time = c.Updated_At || c.Created_At || 'Recent';
+
+      if (isEscalated) {
+        list.push({
+          id: `notif-esc-${id}`,
+          type: 'escalation',
+          title: 'SLA Escalation Alert',
+          time,
+          ticketId: id,
+          message: `"${title.slice(0, 60)}" (${room}) requires urgent attention.`,
+          badge: 'Critical Escalation',
+        });
+      } else if (status === 'Resolved') {
+        list.push({
+          id: `notif-res-${id}`,
+          type: 'resolved',
+          title: 'Complaint Resolved',
+          time,
+          ticketId: id,
+          message: `"${title.slice(0, 60)}" has been marked Resolved.`,
+          badge: 'Resolved',
+        });
+      } else if (status === 'Assigned' || status === 'In-Progress') {
+        list.push({
+          id: `notif-asg-${id}`,
+          type: 'assigned',
+          title: status === 'In-Progress' ? 'Repair In-Progress' : 'Technician Assigned',
+          time,
+          ticketId: id,
+          message: `${staff ? staff + ' is handling' : 'Work active on'} "${title.slice(0, 55)}" (${room}).`,
+          badge: status,
+        });
+      } else {
+        list.push({
+          id: `notif-open-${id}`,
+          type: 'assigned',
+          title: 'Ticket Open in Queue',
+          time,
+          ticketId: id,
+          message: `"${title.slice(0, 60)}" (${room}) is awaiting technician assignment.`,
+          badge: 'Open',
+        });
+      }
+    });
+    return list.filter(n => !clearedIds.includes(n.id));
+  }, [complaints, clearedIds]);
 
   const filteredNotifs = notifications.filter(n => {
     if (filter === 'Escalations') return n.type === 'escalation';
@@ -57,9 +75,14 @@ export default function NotificationsDrawer({ isOpen, onClose }) {
     return true;
   });
 
-  const handleClearAll = () => {
+  const handleClearAll = async () => {
     const count = notifications.length;
-    setClearedIds(notifications.map(n => n.id));
+    setClearedIds(prev => [...prev, ...notifications.map(n => n.id)]);
+    try {
+      await markNotificationsRead();
+    } catch {
+      // ignore if notification table isn't populated
+    }
     toast.info(
       `Marked ${count} active alerts as acknowledged. Your operational inbox is cleared.`,
       {
@@ -183,7 +206,7 @@ export default function NotificationsDrawer({ isOpen, onClose }) {
                       <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-200/60">
                         <span className="font-mono text-slate-500 font-semibold">{n.ticketId}</span>
                         <Link
-                          to={`/student/complaints/${n.ticketId}`}
+                          to={`/complaints/${n.ticketId}`}
                           onClick={onClose}
                           className="font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1 group"
                         >

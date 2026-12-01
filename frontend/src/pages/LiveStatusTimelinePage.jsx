@@ -121,7 +121,7 @@ export default function LiveStatusTimelinePage() {
       {/* Header Navigation */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <Link to={`/student/complaints/${complaint.Complaint_ID}`} className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-blue-600 transition-colors">
+          <Link to={`/complaints/${complaint.Complaint_ID}`} className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-blue-600 transition-colors">
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Complaint Detail
           </Link>
           <div className="flex items-center gap-2 mt-1">

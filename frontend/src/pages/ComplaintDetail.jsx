@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useComplaints } from '../context/ComplaintContext';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { getComplaintDetail } from '../lib/db';
 import StatusBadge from '../components/common/StatusBadge';
@@ -10,7 +11,11 @@ import { ArrowLeft, Clock, ShieldCheck, User, Building, AlertTriangle, Star, Che
 export default function ComplaintDetail() {
   const { id } = useParams();
   const { complaints, timelines, submitFeedback, feedbacks } = useComplaints();
+  const { role } = useAuth();
   const { toast } = useToast();
+
+  const backRoute = role === 'Staff' ? '/staff' : role === 'Warden' ? '/warden' : role === 'Admin' ? '/admin' : '/student/complaints';
+  const backLabel = role === 'Staff' ? 'Back to Staff Queue' : role === 'Warden' ? 'Back to Hostel Desk' : role === 'Admin' ? 'Back to Admin Dashboard' : 'Back to My Complaints';
 
   const [dbComplaint, setDbComplaint] = useState(null);
   const [dbHistory, setDbHistory] = useState(null);
@@ -102,8 +107,8 @@ export default function ComplaintDetail() {
       {/* Back button & Frame Indicator */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <Link to="/student/complaints" className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-blue-600 transition-colors">
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to My Complaints
+          <Link to={backRoute} className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-blue-600 transition-colors">
+            <ArrowLeft className="w-3.5 h-3.5" /> {backLabel}
           </Link>
           <div className="flex items-center gap-2 mt-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
@@ -114,7 +119,7 @@ export default function ComplaintDetail() {
 
         {/* Shortcut to Live Status Timeline */}
         <Link
-          to={`/student/complaints/${complaint.Complaint_ID}/timeline`}
+          to={`/complaints/${complaint.Complaint_ID}/timeline`}
           className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all card-hover"
         >
           <Clock className="w-3.5 h-3.5" />
@@ -298,7 +303,7 @@ export default function ComplaintDetail() {
             <span>Recent Status Updates</span>
           </h3>
           <Link
-            to={`/student/complaints/${complaint.Complaint_ID}/timeline`}
+            to={`/complaints/${complaint.Complaint_ID}/timeline`}
             className="text-xs font-semibold text-blue-600 hover:underline flex items-center gap-1"
           >
             <span>View Full Timeline &rarr;</span>

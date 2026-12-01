@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useComplaints } from '../context/ComplaintContext';
 import { useToast } from '../context/ToastContext';
@@ -6,42 +6,57 @@ import { ArrowLeft, Clock, UploadCloud, CheckCircle2 } from 'lucide-react';
 
 export default function FileComplaint() {
   const navigate = useNavigate();
-  const { categories, addComplaint, currentUser, loading: contextLoading } = useComplaints();
+  const { categories, addComplaint, currentUser } = useComplaints();
   const { toast } = useToast();
   
-  const [formData, setFormData] = useState({
-    categoryId: categories[0]?.Category_ID || categories[0]?.category_id || 'CAT-01',
-    description: '',
-  });
   const [priority, setPriority] = useState('High');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState(currentUser?.room_no || currentUser?.room || 'Hostel Block B, Room 204');
   const [fileName, setFileName] = useState('');
   const [loading, setLoading] = useState(false);
-  const [selectedCat, setSelectedCat] = useState(categories[0]?.Category_ID || categories[0]?.category_id || 'CAT-01');
+  const [selectedCat, setSelectedCat] = useState(
+    String(categories[0]?.Category_ID || categories[0]?.category_id || '')
+  );
 
-  const activeCategory = categories.find(c => (c.Category_ID || c.category_id) === selectedCat) || categories[0];
+  useEffect(() => {
+    if (categories.length > 0 && !selectedCat) {
+      setSelectedCat(String(categories[0].Category_ID || categories[0].category_id));
+    }
+  }, [categories, selectedCat]);
+
+  useEffect(() => {
+    if (currentUser?.room || currentUser?.room_no) {
+      setLocation(`${currentUser.hostel ? currentUser.hostel + ', ' : ''}Room ${currentUser.room || currentUser.room_no}`);
+    }
+  }, [currentUser]);
+
+  const activeCategory = categories.find(c => String(c.Category_ID || c.category_id) === String(selectedCat)) || categories[0];
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!title.trim() || !description.trim()) {
-      alert('Please provide a title and description for your grievance.');
+      toast.error('Please provide a title and description for your grievance.', { title: 'Missing Fields' });
       return;
     }
 
     setLoading(true);
     try {
+      const catIdNum = parseInt(selectedCat, 10);
       const result = await addComplaint({
-        description: description.trim(),
-        categoryId: parseInt(selectedCat) || selectedCat,
-        studentId: currentUser?.id || currentUser?.student_id,
-        // legacy fields kept for mock-compat
+        description: `${title.trim()} — ${description.trim()}`,
+        categoryId: Number.isNaN(catIdNum) ? selectedCat : catIdNum,
+        studentId: currentUser?.studentId || currentUser?.student_id || currentUser?.id,
         title: title.trim(),
         location: location.trim(),
         priority,
         attachmentUrl: fileName ? `uploads/${fileName}` : null
       });
+
+      if (!result) {
+        toast.error('Failed to submit complaint. Please check your connection and try again.', { title: 'Submission Error' });
+        return;
+      }
 
       const createdTicket = result?.data || result;
       const complaintId = createdTicket?.complaint_id || createdTicket?.Complaint_ID || 'N/A';
@@ -57,7 +72,7 @@ export default function FileComplaint() {
       navigate('/student/success', { 
         state: { 
           ticketId: complaintId,
-          category: createdTicket?.Category_Name || createdTicket?.category_name || activeCategory?.Category_Name,
+          category: createdTicket?.Category_Name || createdTicket?.category_name || activeCategory?.Category_Name || activeCategory?.category_name,
           title: createdTicket?.Title || title.trim(),
           slaDays: activeCategory ? (activeCategory.SLA_Days || activeCategory.sla_days || 2) : 2,
           location: createdTicket?.Room_No || location
@@ -108,8 +123,10 @@ export default function FileComplaint() {
             onChange={(e) => {
               const catId = e.target.value;
               setSelectedCat(catId);
-              const found = categories.find(c => c.Category_ID === catId);
-              toast.info(`Selected category "${found?.Category_Name}". Expected SLA is ${found?.SLA_Days} business day(s).`, {
+              const found = categories.find(c => String(c.Category_ID || c.category_id) === String(catId));
+              const catName = found?.Category_Name || found?.category_name || 'Selected Category';
+              const slaDays = found?.SLA_Days || found?.sla_days || 2;
+              toast.info(`Selected category "${catName}". Expected SLA is ${slaDays} business day(s).`, {
                 title: 'Category Selected',
                 badge: 'SLA Policy'
               });

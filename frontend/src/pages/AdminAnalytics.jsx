@@ -85,8 +85,17 @@ export default function AdminAnalytics() {
     fetchData();
   }, []);
 
-  // Computed totals from real complaints
-  const safeComplaints = Array.isArray(complaints) ? complaints : (complaints?.data || []);
+  // Computed totals from real complaints filtered by timeRange
+  const rawComplaints = Array.isArray(complaints) ? complaints : (complaints?.data || []);
+  const safeComplaints = rawComplaints.filter(c => {
+    if (!c.created_at) return true;
+    const created = new Date(c.created_at);
+    const now = new Date();
+    const diffDays = (now - created) / (1000 * 60 * 60 * 24);
+    if (timeRange === 'month') return diffDays <= 30;
+    if (timeRange === 'semester') return diffDays <= 180;
+    return true; // annual
+  });
   const total = safeComplaints.length;
   const resolved = safeComplaints.filter(c => (c.status || c.Status) === 'Resolved').length;
   const inProgress = safeComplaints.filter(c => (c.status || c.Status) === 'In-Progress' || (c.status || c.Status) === 'In Progress').length;
@@ -115,7 +124,7 @@ export default function AdminAnalytics() {
     : FALLBACK_SLA;
 
   // Chart 3: Status Breakdown for Donut Chart
-  const openCount = complaints.filter(c => (c.status || c.Status) === 'Open').length;
+  const openCount = safeComplaints.filter(c => (c.status || c.Status) === 'Open').length;
   const statusPieData = [
     { name: 'Resolved', value: resolved || 65, color: '#10B981' },
     { name: 'In-Progress', value: inProgress || 22, color: '#3B82F6' },
@@ -133,11 +142,33 @@ export default function AdminAnalytics() {
     : FALLBACK_ZONE;
 
   const handleExportReport = () => {
+    const headers = ['Complaint ID', 'Category', 'Department', 'Status', 'Student', 'Hostel', 'Room', 'Created At'];
+    const rows = safeComplaints.map(c => [
+      c.complaint_id || c.Complaint_ID || '',
+      `"${(c.category_name || c.Category_Name || '').replace(/"/g, '""')}"`,
+      `"${(c.dept_name || '').replace(/"/g, '""')}"`,
+      c.status || c.Status || '',
+      `"${(c.student_name || c.Student_Name || '').replace(/"/g, '""')}"`,
+      `"${(c.hostel_name || '').replace(/"/g, '""')}"`,
+      `"${(c.room_no || c.Room_No || '').replace(/"/g, '""')}"`,
+      c.created_at || c.Created_At || '',
+    ]);
+    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `campus-grievance-report-${timeRange}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
     toast.success(
-      'Compiling 6-month resolution trends, SLA turnaround benchmarks, and hostel zone density into an audit-ready executive PDF & CSV digest.',
+      `Exported ${safeComplaints.length} grievance records for the "${timeRange}" window to CSV.`,
       {
-        title: 'Analytical Dossier Generated',
-        badge: 'Executive Export'
+        title: 'Analytical Report Downloaded',
+        badge: 'CSV Export'
       }
     );
   };

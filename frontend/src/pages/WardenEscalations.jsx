@@ -164,7 +164,7 @@ export default function WardenEscalations() {
                   </button>
                 </div>
                 <Link
-                  to={`/student/complaints/${ticket.Complaint_ID}`}
+                  to={`/complaints/${ticket.Complaint_ID}`}
                   className="text-xs font-semibold text-blue-600 hover:underline flex items-center gap-1"
                 >
                   Inspect Live Audit Timeline &rarr;

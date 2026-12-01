@@ -115,9 +115,9 @@ export async function getStaffQueue(staffId) {
  * Update complaint status.
  * Backend SQL: UPDATE complaint SET status = $2, updated_at = now() WHERE complaint_id = $1
  */
-export async function updateComplaintStatus(complaintId, newStatus) {
+export async function updateComplaintStatus(complaintId, newStatus, remarks = '') {
   try {
-    const data = await apiRequest(`/complaints/${complaintId}/status`, 'PATCH', { status: newStatus });
+    const data = await apiRequest(`/complaints/${complaintId}/status`, 'PATCH', { status: newStatus, remarks });
     return wrapObject(data.complaint);
   } catch (err) {
     return wrapObject(null, err);
@@ -284,13 +284,39 @@ export async function getHostels() {
   }
 }
 
+export function normalizeStaff(s) {
+  if (!s || typeof s !== 'object') return s;
+  const desig = (s.designation || s.Designation || '').toLowerCase();
+  let derivedRole = s.role || s.Role;
+  if (!derivedRole) {
+    if (desig === 'admin' || desig.includes('administrator') || desig.includes('director')) {
+      derivedRole = 'Admin';
+    } else if (desig.includes('warden')) {
+      derivedRole = 'Warden';
+    } else {
+      derivedRole = 'Staff';
+    }
+  }
+  const deptId = s.dept_id ?? s.Dept_ID ?? s.department?.dept_id ?? null;
+  const isAvail = s.isAvailable ?? s.is_available ?? true;
+  return {
+    ...s,
+    role: derivedRole,
+    Role: derivedRole,
+    dept_id: deptId,
+    Dept_ID: deptId,
+    isAvailable: isAvail,
+    is_available: isAvail,
+  };
+}
+
 /**
  * Get all staff members.
  */
 export async function getStaffMembers() {
   try {
     const data = await apiRequest('/lookups', 'GET');
-    return wrapArray(data.staffMembers || []);
+    return wrapArray((data.staffMembers || []).map(normalizeStaff));
   } catch (err) {
     return wrapArray([], err);
   }

@@ -1,12 +1,10 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
-import { motion } from 'framer-motion';
 import { ComplaintProvider } from './context/ComplaintContext';
 import { ToastProvider } from './context/ToastContext';
 import Navbar from './components/common/Navbar';
 import Sidebar from './components/common/Sidebar';
 import ProtectedRoute from './components/common/ProtectedRoute';
-import DevQueryViewer from './components/dev/DevQueryViewer';
 
 // Pages - All 22 Figma Frames Implemented
 import WelcomeGateway from './pages/WelcomeGateway';                 // Frame 01
@@ -128,12 +126,31 @@ export default function App() {
             }
           />
 
+          {/* Shared Complaint Detail & Live Timeline Layout (All Authenticated Roles) */}
+          <Route
+            path="/complaints/*"
+            element={
+              <ProtectedRoute allowedRoles={['Student', 'Staff', 'Warden', 'Admin']}>
+                <div className="flex flex-1">
+                  <Sidebar />
+                  <main className="flex-1 p-5 md:p-8 max-w-7xl mx-auto w-full animate-fade-up">
+                    <Routes>
+                      <Route path="/:id" element={<ComplaintDetail />} />
+                      <Route path="/:id/timeline" element={<LiveStatusTimelinePage />} />
+                      <Route path="*" element={<Navigate to="/" replace />} />
+                    </Routes>
+                  </main>
+                </div>
+              </ProtectedRoute>
+            }
+          />
+
           {/* Fallback */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
 
-        {/* Developer DBMS Query Inspector (DEV only, Ctrl+Shift+D) */}
-        <DevQueryViewer />
+
+
 
         </div>
       </ComplaintProvider>

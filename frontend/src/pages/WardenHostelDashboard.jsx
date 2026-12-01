@@ -217,7 +217,7 @@ export default function WardenHostelDashboard() {
                         </button>
                       ) : (
                         <Link
-                          to={`/student/complaints/${t.Complaint_ID}`}
+                          to={`/complaints/${t.Complaint_ID}`}
                           className="text-blue-600 font-semibold hover:underline"
                         >
                           Inspect &rarr;

@@ -234,7 +234,7 @@ export default function StaffQueueDashboard() {
                 </div>
 
                 <Link
-                  to={`/student/complaints/${ticket.Complaint_ID}/timeline`}
+                  to={`/complaints/${ticket.Complaint_ID}/timeline`}
                   className="text-xs font-semibold text-slate-500 hover:text-blue-600 hover:underline"
                 >
                   Live Timeline &rarr;

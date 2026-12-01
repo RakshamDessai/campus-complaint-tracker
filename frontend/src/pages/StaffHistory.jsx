@@ -104,7 +104,7 @@ export default function StaffHistory() {
 
                 <div className="flex items-center justify-between pt-1 text-xs text-slate-500 border-t border-slate-100">
                   <span>Location: <strong>{ticket.Room_No}</strong></span>
-                  <Link to={`/student/complaints/${ticket.Complaint_ID}`} className="text-blue-600 font-semibold hover:underline">
+                  <Link to={`/complaints/${ticket.Complaint_ID}`} className="text-blue-600 font-semibold hover:underline">
                     View Complete Audit Trail &rarr;
                   </Link>
                 </div>

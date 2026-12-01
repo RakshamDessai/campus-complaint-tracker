@@ -14,9 +14,54 @@ import {
   getHostels,
   getStaffMembers,
   getStatusHistory,
+  normalizeStaff,
 } from '../lib/db';
 
 const ComplaintContext = createContext();
+
+/**
+ * Normalize a complaint object from snake_case backend fields
+ * into the PascalCase fields the UI pages expect.
+ * Also preserves original snake_case fields for backward compat.
+ */
+function normalizeComplaint(c) {
+  if (!c || typeof c !== 'object') return c;
+  // If already normalized, skip
+  if (c._normalized) return c;
+
+  const slaDays = c.sla_days ?? 2;
+  const createdAt = c.created_at ? new Date(c.created_at) : null;
+  const updatedAt = c.updated_at ? new Date(c.updated_at) : null;
+  const slaDueAt = createdAt
+    ? new Date(createdAt.getTime() + slaDays * 24 * 60 * 60 * 1000)
+    : null;
+  const isOverdue = c.status && c.status !== 'Resolved' && slaDueAt && new Date() > slaDueAt;
+
+  return {
+    ...c,
+    // PascalCase fields the pages reference
+    Complaint_ID: c.Complaint_ID ?? c.complaint_id,
+    Title: c.Title ?? c.title ?? c.description?.slice(0, 80) ?? 'Campus Issue',
+    Description: c.Description ?? c.description ?? '',
+    Category_Name: c.Category_Name ?? c.category_name ?? 'General',
+    Status: c.Status ?? c.status ?? 'Open',
+    Priority: c.Priority ?? c.priority ?? (isOverdue ? 'High' : 'Medium'),
+    Room_No: c.Room_No ?? c.room_no ?? '',
+    Student_Name: c.Student_Name ?? c.student_name ?? '',
+    Student_ID: c.Student_ID ?? c.student_id ?? '',
+    Hostel_Name: c.Hostel_Name ?? c.hostel_name ?? '',
+    Hostel_ID: c.Hostel_ID ?? c.hostel_id ?? '',
+    Assigned_Staff: c.Assigned_Staff ?? c.assigned_staff ?? null,
+    Assigned_Staff_ID: c.Assigned_Staff_ID ?? c.assigned_staff_id ?? null,
+    Is_Escalated: c.Is_Escalated ?? c.is_escalated ?? c.is_overdue ?? isOverdue ?? false,
+    SLA_Due: c.SLA_Due ?? (slaDueAt ? slaDueAt.toLocaleDateString() : `${slaDays} Days`),
+    SLA_Days: slaDays,
+    Resolution_Note: c.Resolution_Note ?? c.resolution_note ?? null,
+    Created_At: c.Created_At ?? (createdAt ? createdAt.toLocaleString() : 'Recent'),
+    Updated_At: c.Updated_At ?? (updatedAt ? updatedAt.toLocaleString() : 'Recent'),
+    _normalized: true,
+  };
+}
 
 export function ComplaintProvider({ children }) {
   const { session, profile, role } = useAuth();
@@ -70,7 +115,7 @@ export function ComplaintProvider({ children }) {
       if (data.categories)   setCategories(data.categories);
       if (data.departments)  setDepartments(data.departments);
       if (data.hostels)      setHostels(data.hostels);
-      if (data.staffMembers) setStaffMembers(data.staffMembers);
+      if (data.staffMembers) setStaffMembers(data.staffMembers.map(normalizeStaff));
     } catch (e) {
       console.error('fetchLookups error:', e.message);
     }
@@ -98,7 +143,7 @@ export function ComplaintProvider({ children }) {
         res = await getAllComplaints();
       }
       if (res.error) setError(res.error.message || String(res.error));
-      else setComplaints(res.data ?? []);
+      else setComplaints((res.data ?? []).map(normalizeComplaint));
     } catch (e) {
       setError(e.message);
     } finally {
@@ -140,14 +185,14 @@ export function ComplaintProvider({ children }) {
     return data;
   }, [refreshComplaints]);
 
-  const updateStatus = useCallback(async (complaintId, newStatus) => {
+  const updateStatus = useCallback(async (complaintId, newStatus, remarks = '', changedBy = '') => {
     setError(null);
-    const { error: err } = await updateComplaintStatus(complaintId, newStatus);
+    const { error: err } = await updateComplaintStatus(complaintId, newStatus, remarks);
     if (err) { setError(err.message || String(err)); return; }
     await refreshComplaints();
   }, [refreshComplaints]);
 
-  const assignStaffToTicket = useCallback(async (complaintId, staffId) => {
+  const assignStaffToTicket = useCallback(async (complaintId, staffId, assignedBy = '') => {
     setError(null);
     const { error: err } = await assignStaff(staffId, complaintId);
     if (err) { setError(err.message || String(err)); return; }
@@ -194,9 +239,11 @@ export function ComplaintProvider({ children }) {
   }, []);
 
   const toggleStaffAvailability = useCallback((staffId) => {
-    setStaffMembers(prev => prev.map(s =>
-      s.staff_id === staffId ? { ...s, is_available: !s.is_available } : s
-    ));
+    setStaffMembers(prev => prev.map(s => {
+      if ((s.staff_id || s.Staff_ID) !== staffId) return s;
+      const next = !(s.isAvailable ?? s.is_available ?? true);
+      return { ...s, isAvailable: next, is_available: next };
+    }));
   }, []);
 
   /* ─── Context value ─── */
