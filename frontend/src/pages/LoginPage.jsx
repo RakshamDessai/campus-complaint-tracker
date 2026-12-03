@@ -22,7 +22,7 @@ const QUICK_ACCOUNTS = [
 export default function LoginPage({ defaultMode = 'student' }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { loginUser } = useAuth();
+  const { session, profile, role: currentRole, loginUser, logout } = useAuth();
   const { toast } = useToast();
 
   const initialMode = location.pathname === '/staff-login' ? 'staff' : defaultMode;
@@ -175,6 +175,43 @@ export default function LoginPage({ defaultMode = 'student' }) {
           </button>
         </div>
       </div>
+
+      {session && profile && (
+        <div
+          className="panel"
+          style={{
+            padding: '14px 18px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            background: 'var(--surface2)',
+          }}
+        >
+          <div>
+            <span className="tag" style={{ color: 'var(--ok)' }}>Active session</span>
+            <p style={{ fontWeight: 600, fontSize: '14px', marginTop: '2px' }}>
+              Signed in as {profile.first_name} {profile.last_name} ({currentRole}) — {profile.email}
+            </p>
+          </div>
+          <div className="row">
+            <button type="button" className="btn primary sm" onClick={() => navigate('/workspace')}>
+              Open workspace →
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={async () => {
+                await logout();
+                toast.info('Signed out cleanly');
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '18px', alignItems: 'start' }}>
         {/* Left: Form Panel */}

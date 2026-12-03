@@ -145,6 +145,35 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: var(--accent);
+  color: #FFFFFF;
+}
+
+.list::-webkit-scrollbar,
+.console .out::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.list::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+.console .out::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.console .out::-webkit-scrollbar-thumb {
+  background: var(--con-line);
+  border-radius: 999px;
+}
+
 button {
   font: inherit;
   color: inherit;
@@ -163,7 +192,7 @@ h1, h2, h3, p {
 /* App Shell */
 .app {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -201,10 +230,11 @@ h1, h2, h3, p {
 
 .brand small {
   display: block;
-  font: 500 10px/1.3 var(--font-mono);
+  font: 500 9.5px/1.3 var(--font-mono);
   color: var(--accent);
-  letter-spacing: .08em;
+  letter-spacing: .04em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .nav {
@@ -1011,41 +1041,68 @@ table.log td.by {
     position: static;
     height: auto;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     padding: 10px max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px));
     border-right: 0;
     border-bottom: 1px solid var(--line);
-    overflow-x: auto;
   }
   .brand {
     border: 0;
     margin: 0;
-    padding: 0 8px 0 0;
+    padding: 0 6px 0 0;
   }
   .brand small {
     display: none;
   }
   .nav {
+    order: 3;
+    flex: 1 0 100%;
     flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
   }
   .nav button,
   .nav a {
     white-space: nowrap;
+    padding: 6px 10px;
+    font-size: 13px;
   }
   .side-foot {
+    order: 2;
     margin: 0 0 0 auto;
     padding-top: 0;
     border-top: 0;
     flex-direction: row;
     align-items: center;
+    gap: 6px;
   }
-  .side-foot .ghost span,
+  .side-foot .btn {
+    padding: 6px 10px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .side-foot .ghost span {
+    display: none;
+  }
   .account-pill {
+    flex-direction: row;
+    align-items: center;
+    padding: 4px 8px;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .account-pill .acc-name {
+    max-width: 78px;
+  }
+  .account-pill .acc-role {
     display: none;
   }
   .main {
-    padding: 22px max(16px, env(safe-area-inset-right, 0px)) 44px max(16px, env(safe-area-inset-left, 0px));
+    padding: 20px max(16px, env(safe-area-inset-right, 0px)) 44px max(16px, env(safe-area-inset-left, 0px));
   }
   .hero {
     grid-template-columns: minmax(0, 1fr);

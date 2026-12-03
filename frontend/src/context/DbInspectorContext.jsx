@@ -28,6 +28,12 @@ export function DbInspectorProvider({ children }) {
 
     setLogs(prev => {
       const cleaned = prev.length === 1 && prev[0].id === 'init-1' ? [] : prev;
+      // Avoid StrictMode duplicate back-to-back identical SQL bursts
+      const lastSql = [...cleaned].reverse().find(x => x.k === 'sql');
+      const incomingFirstSql = formatted.find(x => x.k === 'sql');
+      if (lastSql && incomingFirstSql && lastSql.t === incomingFirstSql.t && cleaned.length > 0 && cleaned[cleaned.length - 1].ts === nowStr) {
+        return cleaned;
+      }
       return [...cleaned, ...formatted].slice(-120);
     });
   }, []);

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from './AuthContext';
 import { apiRequest, getWorkspaceRole, setWorkspaceRole } from '../lib/api';
 import {
@@ -28,15 +28,8 @@ export function ComplaintProvider({ children }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  // Sync workspaceRole whenever user logs in/out
-  useEffect(() => {
-    if (authRole) {
-      setWsRoleState(authRole);
-      setWorkspaceRole(authRole);
-    } else if (!getWorkspaceRole()) {
-      setWsRoleState('Student');
-    }
-  }, [authRole, session]);
+  const fetchSeqRef = useRef(0);
+  const lastAuthSessionRef = useRef(null);
 
   const fetchLookups = useCallback(async () => {
     try {
@@ -53,18 +46,20 @@ export function ComplaintProvider({ children }) {
 
   const refreshComplaints = useCallback(async (roleOverride = null, silent = false) => {
     const activeRole = roleOverride || workspaceRole || 'Student';
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await getComplaints(activeRole, silent);
+      if (seq !== fetchSeqRef.current) return res.complaints || [];
       setComplaints(res.complaints || []);
       if (typeof res.demoDayOffset === 'number') setDemoDayOffset(res.demoDayOffset);
       return res.complaints || [];
     } catch (e) {
-      setError(e.message);
+      if (seq === fetchSeqRef.current) setError(e.message);
       return [];
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) setLoading(false);
     }
   }, [workspaceRole, setDemoDayOffset]);
 
@@ -78,9 +73,23 @@ export function ComplaintProvider({ children }) {
     fetchLookups();
   }, [fetchLookups]);
 
+  // Single unified effect to sync authRole changes cleanly without racing with stale role state
   useEffect(() => {
-    refreshComplaints(workspaceRole, true);
-  }, [workspaceRole, session]);
+    const tokenKey = session?.token || null;
+    if (tokenKey && tokenKey !== lastAuthSessionRef.current && authRole) {
+      lastAuthSessionRef.current = tokenKey;
+      setWsRoleState(authRole);
+      setWorkspaceRole(authRole);
+      refreshComplaints(authRole, false);
+    } else if (!tokenKey && lastAuthSessionRef.current !== null) {
+      lastAuthSessionRef.current = null;
+      const fallbackRole = getWorkspaceRole() || 'Student';
+      setWsRoleState(fallbackRole);
+      refreshComplaints(fallbackRole, false);
+    } else if (!tokenKey && lastAuthSessionRef.current === null && complaints.length === 0) {
+      refreshComplaints(workspaceRole, false);
+    }
+  }, [session, authRole]);
 
   const addComplaint = useCallback(async ({ categoryId, description, studentId }) => {
     setError(null);

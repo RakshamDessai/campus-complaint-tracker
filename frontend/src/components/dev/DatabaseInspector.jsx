@@ -23,6 +23,7 @@ export default function DatabaseInspector({ tab, setTab }) {
   });
   const [runningExplain, setRunningExplain] = useState(false);
   const [copiedId, setCopiedId] = useState('');
+  const [projectorFont, setProjectorFont] = useState(false);
 
   useEffect(() => {
     if (outRef.current && tab === 'activity') {
@@ -92,25 +93,42 @@ export default function DatabaseInspector({ tab, setTab }) {
         </button>
       </div>
 
-      <div className="out" ref={outRef}>
+      <div className="out" ref={outRef} style={{ fontSize: projectorFont ? '14px' : '12px', lineHeight: projectorFont ? 1.65 : 1.55 }}>
         {tab === 'activity' && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', paddingBottom: '6px', borderBottom: '1px solid var(--con-line)' }}>
               <span className="dim" style={{ fontSize: '11px' }}>LIVE POSTGRESQL STREAM</span>
-              <button
-                type="button"
-                onClick={clearLogs}
-                style={{
-                  background: 'none',
-                  border: '1px solid var(--con-line)',
-                  color: 'var(--con-dim)',
-                  borderRadius: '6px',
-                  padding: '2px 8px',
-                  fontSize: '10px',
-                }}
-              >
-                Clear
-              </button>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  title="Toggle larger font for projector"
+                  onClick={() => setProjectorFont(v => !v)}
+                  style={{
+                    background: projectorFont ? 'var(--con-line)' : 'none',
+                    border: '1px solid var(--con-line)',
+                    color: 'var(--con-dim)',
+                    borderRadius: '6px',
+                    padding: '2px 8px',
+                    fontSize: '10px',
+                  }}
+                >
+                  {projectorFont ? 'Aa−' : 'Aa+'}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearLogs}
+                  style={{
+                    background: 'none',
+                    border: '1px solid var(--con-line)',
+                    color: 'var(--con-dim)',
+                    borderRadius: '6px',
+                    padding: '2px 8px',
+                    fontSize: '10px',
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
             </div>
             {logs.length === 0 ? (
               <p className="dim">

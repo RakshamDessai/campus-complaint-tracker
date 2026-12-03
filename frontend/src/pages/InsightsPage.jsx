@@ -4,7 +4,7 @@ import { useComplaints } from '../context/ComplaintContext';
 import { useToast } from '../context/ToastContext';
 
 export default function InsightsPage() {
-  const { toggleStaffAvailability, staffMembers } = useComplaints();
+  const { toggleStaffAvailability, staffMembers, complaints } = useComplaints();
   const { toast } = useToast();
 
   const [data, setData] = useState(null);
@@ -46,6 +46,34 @@ export default function InsightsPage() {
     }
   };
 
+  const handleExportCsv = () => {
+    const rowsToExport = complaints || [];
+    const headers = ['Complaint ID', 'Description', 'Category', 'Department', 'Status', 'Student', 'Hostel', 'Room', 'Assigned Staff', 'Created At'];
+    const csvRows = rowsToExport.map((c) => [
+      c.complaint_id ?? '',
+      `"${(c.description || '').replace(/"/g, '""')}"`,
+      `"${(c.category_name || '').replace(/"/g, '""')}"`,
+      `"${(c.handling_department || '').replace(/"/g, '""')}"`,
+      c.status || '',
+      `"${(c.student_name || '').replace(/"/g, '""')}"`,
+      `"${(c.hostel_name || '').replace(/"/g, '""')}"`,
+      `"${(c.room_no || '').replace(/"/g, '""')}"`,
+      `"${(c.assigned_staff || 'Unassigned').replace(/"/g, '""')}"`,
+      c.created_at || '',
+    ].join(','));
+    const csvContent = [headers.join(','), ...csvRows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'campus-grievance-report.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${rowsToExport.length} records to campus-grievance-report.csv`);
+  };
+
   const metrics = data?.metrics || {};
   const hotspots = data?.hotspots || [];
   const workloads = data?.workloads || [];
@@ -67,9 +95,14 @@ export default function InsightsPage() {
           </p>
         </div>
 
-        <button type="button" className="btn sm" onClick={loadInsights} disabled={loading}>
-          {loading ? 'Refreshing...' : 'Refresh analytics'}
-        </button>
+        <div className="row">
+          <button type="button" className="btn sm" onClick={handleExportCsv}>
+            Export CSV
+          </button>
+          <button type="button" className="btn sm" onClick={loadInsights} disabled={loading}>
+            {loading ? 'Refreshing...' : 'Refresh analytics'}
+          </button>
+        </div>
       </div>
 
       {/* Success Measures Row */}
@@ -116,7 +149,7 @@ export default function InsightsPage() {
                       <span className="pill" data-s={isCritical ? 'Escalated' : 'In-Progress'}>
                         {h.severity}
                       </span>
-                      <span className="mono" style={{ fontSize: '13px', fontWeight: 600 }}>
+                      <span className="mono" style={{ fontSize: '12.5px', fontWeight: 600, whiteSpace: 'nowrap' }}>
                         {h.total} complaints
                       </span>
                     </div>

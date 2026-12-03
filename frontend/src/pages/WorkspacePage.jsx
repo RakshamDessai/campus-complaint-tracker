@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useComplaints } from '../context/ComplaintContext';
 import { useAuth } from '../context/AuthContext';
@@ -71,22 +71,29 @@ export default function WorkspacePage() {
     });
   }, [complaints]);
 
-  // Select best complaint cleanly based on ?prefer= query param or first item
+  const appliedPreferRef = useRef('');
+
+  // Select best complaint cleanly based on initial ?prefer= query param or fallback
   useEffect(() => {
     if (sortedComplaints.length === 0) {
       setSelectedId(null);
       return;
     }
     const stillExists = sortedComplaints.some(c => c.complaint_id === selectedId);
-    const preferParam = searchParams.get('prefer');
+    const preferParam = searchParams.get('prefer') || '';
 
-    if (preferParam) {
+    if (preferParam && appliedPreferRef.current !== preferParam) {
       const preferredStatuses = preferParam.split(',');
       const preferredItem = sortedComplaints.find(c => preferredStatuses.includes(c.status));
       if (preferredItem) {
+        appliedPreferRef.current = preferParam;
         setSelectedId(preferredItem.complaint_id);
         return;
       }
+    }
+
+    if (!preferParam) {
+      appliedPreferRef.current = '';
     }
 
     if (!stillExists) {
@@ -442,7 +449,15 @@ export default function WorkspacePage() {
 
               {canEdit ? (
                 <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <p className="note">try Open → Resolved, the trigger says no</p>
+                  <p className="note">
+                    {selected.status === 'Open'
+                      ? 'try Open → Resolved, the trigger says no'
+                      : selected.status === 'Assigned'
+                        ? 'try Assigned → Resolved, the trigger says no'
+                        : selected.status === 'Escalated'
+                          ? 'reassign back to Assigned to resume work'
+                          : 'in progress — mark Resolved once repair completes'}
+                  </p>
 
                   <input
                     className="edt"
@@ -455,7 +470,7 @@ export default function WorkspacePage() {
                     <button
                       type="button"
                       className="btn sm"
-                      disabled={workspaceRole === 'Staff' || busyAction}
+                      disabled={workspaceRole === 'Staff' || selected.status === 'Resolved' || busyAction}
                       onClick={handleAssignLeastBusy}
                     >
                       Assign to least busy
