@@ -2,15 +2,17 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDbInspector } from '../../context/DbInspectorContext';
 import { useComplaints } from '../../context/ComplaintContext';
+import { useAuth } from '../../context/AuthContext';
 import { runExplainPlan } from '../../lib/db';
+import { studentSignIn, staffSignIn } from '../../lib/auth';
 import { useToast } from '../../context/ToastContext';
 
 const DEMO_CHEAT_SHEET = [
-  { role: 'Student', name: 'Raksham Dessai', email: 'raksham.dessai@campus.edu', pass: 'password123', info: 'Mandovi Hostel · A-204' },
-  { role: 'Student', name: 'Chirag S.', email: 'simepurushkarchirag84@gmail.com', pass: 'password123', info: 'Mandovi Hostel · A-21' },
-  { role: 'Warden', name: 'Sunita Borkar', email: 'sunita.borkar@campus.edu', pass: 'admin123', info: 'Mandovi Hostel Warden' },
-  { role: 'Staff', name: 'Anil Pai', email: 'anil.pai@campus.edu', pass: 'admin123', info: 'Senior Electrician' },
-  { role: 'Admin', name: 'Rajesh Gawas', email: 'rajesh.gawas@campus.edu', pass: 'admin123', info: 'Campus Administrator' },
+  { kind: 'student', role: 'Student', name: 'Raksham Dessai', email: 'raksham.dessai@campus.edu', pass: 'password123', info: 'Mandovi Hostel · A-204' },
+  { kind: 'student', role: 'Student', name: 'Chirag S.', email: 'simepurushkarchirag84@gmail.com', pass: 'password123', info: 'Mandovi Hostel · A-21' },
+  { kind: 'staff', role: 'Warden', name: 'Sunita Borkar', email: 'sunita.borkar@campus.edu', pass: 'admin123', info: 'Mandovi Hostel Warden' },
+  { kind: 'staff', role: 'Staff', name: 'Anil Pai', email: 'anil.pai@campus.edu', pass: 'admin123', info: 'Senior Electrician' },
+  { kind: 'staff', role: 'Admin', name: 'Rajesh Gawas', email: 'rajesh.gawas@campus.edu', pass: 'admin123', info: 'Campus Administrator' },
 ];
 
 export default function DatabaseInspector() {
@@ -27,6 +29,7 @@ export default function DatabaseInspector() {
     setInspectorTab,
   } = useDbInspector();
   const { advanceDemoDay, resetDemoData } = useComplaints();
+  const { role, loginUser } = useAuth();
   const { toast } = useToast();
   const outRef = useRef(null);
 
@@ -40,13 +43,36 @@ export default function DatabaseInspector() {
   const [copiedId, setCopiedId] = useState('');
   const [projectorFont, setProjectorFont] = useState(false);
 
+  const isAdmin = role === 'Admin';
+
   useEffect(() => {
     if (outRef.current && inspectorOpen && inspectorTab === 'activity') {
       outRef.current.scrollTop = outRef.current.scrollHeight;
     }
   }, [logs, inspectorOpen, inspectorTab]);
 
+  const signInAccount = async (acc) => {
+    setSimBusy(true);
+    try {
+      const res = acc.kind === 'student'
+        ? await studentSignIn(acc.email, acc.pass)
+        : await staffSignIn(acc.email, acc.pass);
+      if (res.error) {
+        toast.error(res.error.message || 'Sign in failed');
+        return;
+      }
+      loginUser(res.session.token, res.profile, res.role);
+      toast.success(`Signed in as ${res.profile.first_name} ${res.profile.last_name} (${res.role})`);
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
   const handleToggleIndex = async () => {
+    if (!isAdmin) {
+      toast.error('Sign in as Admin to toggle Query Plan index.');
+      return;
+    }
     setRunningExplain(true);
     try {
       const nextState = !indexActive;
@@ -70,6 +96,10 @@ export default function DatabaseInspector() {
   };
 
   const handleAdvanceDay = async () => {
+    if (!isAdmin) {
+      toast.error('Sign in as Admin to run SLA simulation.');
+      return;
+    }
     setSimBusy(true);
     try {
       const res = await advanceDemoDay();
@@ -86,6 +116,10 @@ export default function DatabaseInspector() {
   };
 
   const handleResetDemo = async () => {
+    if (!isAdmin) {
+      toast.error('Sign in as Admin to reset sample data.');
+      return;
+    }
     setSimBusy(true);
     try {
       await resetDemoData();
@@ -248,18 +282,29 @@ export default function DatabaseInspector() {
                 ? 'Full table scan: every row in complaint is read.'
                 : 'Composite index lookup: only matching rows are read.'}
             </p>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={runningExplain}
-              onClick={handleToggleIndex}
-            >
-              {runningExplain
-                ? 'Running EXPLAIN...'
-                : !indexActive
-                  ? 'CREATE INDEX idx_status_cat'
-                  : 'DROP INDEX idx_status_cat'}
-            </button>
+            {isAdmin ? (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={runningExplain}
+                onClick={handleToggleIndex}
+              >
+                {runningExplain
+                  ? 'Running EXPLAIN...'
+                  : !indexActive
+                    ? 'CREATE INDEX idx_status_cat'
+                    : 'DROP INDEX idx_status_cat'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={simBusy}
+                onClick={() => signInAccount(DEMO_CHEAT_SHEET[4])}
+              >
+                Sign in as Admin to toggle index
+              </button>
+            )}
           </div>
         )}
 
@@ -279,38 +324,34 @@ export default function DatabaseInspector() {
                 <span className="evt" style={{ fontWeight: 600 }}>SLA &amp; Demo Controls</span>
                 <span className="dim" style={{ fontSize: '11px' }}>Clock: Day +{demoDayOffset}</span>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                <button
-                  type="button"
-                  className="inspector-mini-btn"
-                  disabled={simBusy}
-                  onClick={handleAdvanceDay}
-                >
-                  + Advance 1 day
-                </button>
-                <button
-                  type="button"
-                  className="inspector-mini-btn"
-                  disabled={simBusy}
-                  onClick={handleResetDemo}
-                >
-                  Reset sample data
-                </button>
-                <button
-                  type="button"
-                  className="inspector-mini-btn"
-                  onClick={() => {
-                    navigate('/scenarios');
-                    setInspectorOpen(false);
-                  }}
-                >
-                  Demo scenarios →
-                </button>
-              </div>
+              {isAdmin ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  <button type="button" className="inspector-mini-btn" disabled={simBusy} onClick={handleAdvanceDay}>
+                    + Advance 1 day
+                  </button>
+                  <button type="button" className="inspector-mini-btn" disabled={simBusy} onClick={handleResetDemo}>
+                    Reset sample data
+                  </button>
+                  <button
+                    type="button"
+                    className="inspector-mini-btn"
+                    onClick={() => {
+                      navigate('/scenarios');
+                      setInspectorOpen(false);
+                    }}
+                  >
+                    Demo scenarios →
+                  </button>
+                </div>
+              ) : (
+                <p className="dim" style={{ fontSize: '11px' }}>
+                  Sign in as Admin below to run +1 Day SLA simulation or reset demo data.
+                </p>
+              )}
             </div>
 
             <span className="dim" style={{ fontSize: '11px' }}>
-              -- Test accounts (click email to copy):
+              -- Quick sign-in accounts (issues real JWT):
             </span>
             {DEMO_CHEAT_SHEET.map((acc) => (
               <div
@@ -321,14 +362,21 @@ export default function DatabaseInspector() {
                   padding: '8px 10px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '3px',
+                  gap: '4px',
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                   <span className="evt" style={{ fontWeight: 600 }}>{acc.role} · {acc.name}</span>
-                  <span className="ok" style={{ fontSize: '11px' }}>{acc.pass}</span>
+                  <button
+                    type="button"
+                    className="inspector-mini-btn"
+                    disabled={simBusy}
+                    onClick={() => signInAccount(acc)}
+                  >
+                    Sign in
+                  </button>
                 </div>
-                <span className="dim" style={{ fontSize: '11px' }}>{acc.info}</span>
+                <span className="dim" style={{ fontSize: '11px' }}>{acc.info} · {acc.pass}</span>
                 <button
                   type="button"
                   onClick={() => handleCopy(acc.email, acc.email)}

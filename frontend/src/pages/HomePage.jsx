@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useComplaints } from '../context/ComplaintContext';
+import { useAuth } from '../context/AuthContext';
 
 export const COMPETITION_SCENARIOS = [
   {
@@ -304,7 +304,7 @@ function WorkflowArt({ index }) {
 
 export default function HomePage() {
   const navigate = useNavigate();
-  const { switchWorkspaceRole } = useComplaints();
+  const { session, role } = useAuth();
 
   return (
     <>
@@ -321,21 +321,20 @@ export default function HomePage() {
           </p>
           <div className="row">
             <button type="button" className="btn primary" onClick={() => navigate('/workspace')}>
-              View complaints
+              {session ? 'Open portal' : 'View complaints'}
             </button>
             <button
               type="button"
               className="btn"
-              onClick={async () => {
-                await switchWorkspaceRole('Student');
-                navigate('/workspace?new=1');
-              }}
+              onClick={() => navigate(session ? '/workspace?new=1' : '/login')}
             >
               + File a complaint
             </button>
-            <button type="button" className="btn" onClick={() => navigate('/login')}>
-              Sign in / Register
-            </button>
+            {!session && (
+              <button type="button" className="btn" onClick={() => navigate('/login')}>
+                Sign in / Register
+              </button>
+            )}
           </div>
           <span className="tag">Hostel · Mess · Academics · Infrastructure · IT</span>
         </div>
@@ -366,12 +365,9 @@ export default function HomePage() {
           <button
             type="button"
             className="go"
-            onClick={async () => {
-              await switchWorkspaceRole('Student');
-              navigate('/workspace?new=1');
-            }}
+            onClick={() => navigate(session ? '/workspace?new=1' : '/login')}
           >
-            <span>File a complaint</span>
+            <span>{session ? 'File a complaint' : 'Sign in to file'}</span>
             <span aria-hidden="true">→</span>
           </button>
         </article>
@@ -407,13 +403,17 @@ export default function HomePage() {
           </div>
           <div className="body">
             <h3>3. Hotspots &amp; transparency</h3>
-            <span className="sub">Administration &amp; Analytics</span>
+            <span className="sub">Wardens &amp; Administration</span>
             <p className="desc">
               Spot recurring block problems early, balance technician workload, review activity logs, and export CSV reports.
             </p>
           </div>
-          <button type="button" className="go" onClick={() => navigate('/insights')}>
-            <span>Open analytics</span>
+          <button
+            type="button"
+            className="go"
+            onClick={() => navigate(role === 'Warden' || role === 'Admin' ? '/insights' : '/workspace')}
+          >
+            <span>{role === 'Warden' || role === 'Admin' ? 'Open analytics' : 'Track your tickets'}</span>
             <span aria-hidden="true">→</span>
           </button>
         </article>

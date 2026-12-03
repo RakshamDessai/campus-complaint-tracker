@@ -45,14 +45,16 @@ export function normalizeComplaint(c) {
   };
 }
 
-export async function getComplaints(role = '', silent = false) {
-  const qs = [];
-  if (role) qs.push(`role=${encodeURIComponent(role)}`);
+export async function getComplaints({ limit = 150, offset = 0, status = '', silent = false } = {}) {
+  const qs = [`limit=${limit}`, `offset=${offset}`];
+  if (status && status !== 'All') qs.push(`status=${encodeURIComponent(status)}`);
   if (silent) qs.push('silent=1');
-  const suffix = qs.length ? `?${qs.join('&')}` : '';
-  const data = await apiRequest(`/complaints${suffix}`, 'GET', null, { role, silent });
+  const suffix = `?${qs.join('&')}`;
+  const data = await apiRequest(`/complaints${suffix}`, 'GET', null, { silent });
   return {
     complaints: (data.complaints || []).map(normalizeComplaint),
+    totalCount: data.totalCount ?? (data.complaints || []).length,
+    hasMore: Boolean(data.hasMore),
     sql: data.sql,
     demoDayOffset: data.demoDayOffset ?? 0,
   };
@@ -112,4 +114,13 @@ export async function getInsightsData() {
 
 export async function updateCategorySla(categoryId, sla_days) {
   return apiRequest(`/categories/${categoryId}/sla`, 'PATCH', { sla_days });
+}
+
+export async function getNotifications() {
+  const data = await apiRequest('/notifications', 'GET', null, { silent: true });
+  return data.notifications || [];
+}
+
+export async function markNotificationsRead() {
+  return apiRequest('/notifications/read', 'PATCH', null, { silent: true });
 }

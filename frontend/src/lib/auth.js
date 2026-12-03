@@ -1,11 +1,10 @@
-import { apiRequest, setToken, removeToken, getToken, setWorkspaceRole } from './api';
+import { apiRequest, setToken, removeToken, getToken } from './api';
 
 export async function studentSignIn(email, password) {
   try {
     const data = await apiRequest('/auth/student/login', 'POST', { email, password });
     if (data.token) {
       setToken(data.token);
-      setWorkspaceRole('Student');
     }
     return { session: { token: data.token, user: data.profile }, profile: data.profile, role: 'Student' };
   } catch (err) {
@@ -26,7 +25,6 @@ export async function studentSignUp({ email, password, firstName, lastName, room
     });
     if (data.token) {
       setToken(data.token);
-      setWorkspaceRole('Student');
     }
     return { session: { token: data.token, user: data.profile }, profile: data.profile, role: 'Student' };
   } catch (err) {
@@ -39,7 +37,6 @@ export async function staffSignIn(email, password) {
     const data = await apiRequest('/auth/staff/login', 'POST', { email, password });
     if (data.token) {
       setToken(data.token);
-      setWorkspaceRole(data.role);
     }
     return { session: { token: data.token, user: data.profile }, profile: data.profile, role: data.role };
   } catch (err) {
@@ -49,7 +46,6 @@ export async function staffSignIn(email, password) {
 
 export async function signOut() {
   removeToken();
-  setWorkspaceRole('');
   return { error: null };
 }
 

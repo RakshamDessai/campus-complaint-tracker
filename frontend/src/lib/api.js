@@ -33,11 +33,6 @@ export async function apiRequest(endpoint, method = 'GET', body = null, options 
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const wsRole = options.role || getWorkspaceRole();
-  if (wsRole) {
-    headers['x-workspace-role'] = wsRole;
-  }
-
   const config = { method, headers };
   if (body) {
     config.body = JSON.stringify(body);
@@ -65,6 +60,12 @@ export async function apiRequest(endpoint, method = 'GET', body = null, options 
     }
 
     if (!res.ok) {
+      if (status === 401 && token && !endpoint.startsWith('/auth/student/login') && !endpoint.startsWith('/auth/staff/login') && !endpoint.startsWith('/auth/student/register')) {
+        removeToken();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        }
+      }
       errorMsg = data?.error || `Request failed (HTTP ${status})`;
       const err = new Error(errorMsg);
       err.status = status;

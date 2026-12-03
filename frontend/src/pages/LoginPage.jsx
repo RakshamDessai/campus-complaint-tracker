@@ -90,13 +90,18 @@ export default function LoginPage({ defaultMode = 'student' }) {
           setError('Password must be at least 6 characters long.');
           return;
         }
+        const cleanPhone = phone.replace(/[\s\-()]/g, '').trim();
+        if (cleanPhone && !/^[+]?[0-9]{10,15}$/.test(cleanPhone)) {
+          setError('Phone number must be 10–15 digits (optional + country code).');
+          return;
+        }
         const res = await studentSignUp({
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           email: cleanEmail,
           roomNo: roomNo.trim(),
           hostelId: parseInt(hostelId, 10) || 1,
-          phone: phone.trim(),
+          phone: cleanPhone,
           password: cleanPass,
         });
         if (res.error) {
@@ -224,6 +229,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
                     <label className="tag" style={{ marginBottom: '5px' }}>First Name *</label>
                     <input
                       className="edt"
+                      autoComplete="given-name"
                       value={firstName}
                       onChange={(e) => setFirstName(e.target.value)}
                       placeholder="e.g. Aarav"
@@ -234,6 +240,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
                     <label className="tag" style={{ marginBottom: '5px' }}>Last Name *</label>
                     <input
                       className="edt"
+                      autoComplete="family-name"
                       value={lastName}
                       onChange={(e) => setLastName(e.target.value)}
                       placeholder="e.g. Gaonkar"
@@ -267,6 +274,8 @@ export default function LoginPage({ defaultMode = 'student' }) {
                   <label className="tag" style={{ marginBottom: '5px' }}>Phone Number (Optional)</label>
                   <input
                     className="edt"
+                    type="tel"
+                    autoComplete="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="10-digit mobile number"
@@ -282,6 +291,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
               <input
                 className="edt"
                 type={mode === 'staff' ? 'text' : 'email'}
+                autoComplete="username"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder={mode === 'staff' ? 'anil.pai@campus.edu or anil.pai or 5' : 'you@campus.edu'}
@@ -295,6 +305,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
                 <input
                   className="edt"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -347,11 +358,14 @@ export default function LoginPage({ defaultMode = 'student' }) {
           </form>
         </div>
 
-        {/* Right: Quick 1-Click Demo Credentials */}
-        <div className="panel" style={{ padding: '18px', background: 'var(--paper)' }}>
-          <span className="eyebrow">Quick demo login</span>
-          <p style={{ fontSize: '13px', color: 'var(--muted)', margin: '6px 0 12px' }}>
-            Pick any campus role below to pre-fill credentials, then click Sign in.
+        {/* Right: Collapsible Evaluator / Demo Credentials */}
+        <details className="panel" style={{ padding: '18px', background: 'var(--paper)' }}>
+          <summary style={{ cursor: 'pointer', listStyle: 'none', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span className="eyebrow">Demo &amp; evaluator quick sign-in</span>
+            <span className="mono" style={{ fontSize: '12px', color: 'var(--muted)' }}>▾</span>
+          </summary>
+          <p style={{ fontSize: '13px', color: 'var(--muted)', margin: '8px 0 12px' }}>
+            For testing or presentation: click any role to fill verified credentials, then press Sign in.
           </p>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -379,7 +393,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
               </button>
             ))}
           </div>
-        </div>
+        </details>
       </div>
     </div>
   );

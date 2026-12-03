@@ -7,13 +7,50 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'campus_complaint_jwt_super_secret_key_2026';
 
-app.use(cors());
-app.use(express.json());
+if (!process.env.JWT_SECRET) {
+  console.warn('[SECURITY] JWT_SECRET not set in environment; set JWT_SECRET in production.');
+}
 
-// ─── Supabase Admin Client (uses service_role key or anon key) ───────────
+app.use(cors());
+app.use(express.json({ limit: '64kb' }));
+
+// ─── Lightweight Rate Limiter (campus-NAT safe) ──────────────────────────
+function createRateLimiter(maxRequests, windowMs, message) {
+  const hits = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits.entries()) {
+      if (entry.resetAt <= now) hits.delete(key);
+    }
+  }, windowMs).unref();
+
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    let entry = hits.get(ip);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(ip, entry);
+    }
+    entry.count += 1;
+    if (entry.count > maxRequests) {
+      return res.status(429).json({ error: message || 'Too many requests. Please slow down and try again shortly.' });
+    }
+    next();
+  };
+}
+
+const apiLimiter = createRateLimiter(240, 60 * 1000, 'Rate limit exceeded. Please retry in a few seconds.');
+const authLimiter = createRateLimiter(45, 60 * 1000, 'Too many sign-in attempts. Please wait a minute and try again.');
+app.use('/api', apiLimiter);
+
+// ─── Supabase Admin Client ───────────────────────────────────────────────
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY,
@@ -25,7 +62,7 @@ const supabase = createClient(
   }
 );
 
-// ─── State Machine & Competition Inspector State ─────────────────────────
+// ─── State Machine & Inspector State ─────────────────────────────────────
 const ALLOWED_TRANSITIONS = {
   'Open':        ['Assigned', 'Escalated'],
   'Assigned':    ['In-Progress', 'Escalated'],
@@ -53,7 +90,6 @@ function pushInspectorEvents(events = []) {
   return stamped;
 }
 
-// ─── SQL Logger for DBMS demo ────────────────────────────────────────────
 function logQuery(title, sql, params = []) {
   console.log(`\n========== [DBMS SQL] ${title} ==========`);
   console.log(sql.trim());
@@ -61,89 +97,132 @@ function logQuery(title, sql, params = []) {
   console.log('='.repeat(50) + '\n');
 }
 
-// ─── Strict JWT Middleware (for private profile / account routes) ─────────
-function authenticateToken(req, res, next) {
+function chunkArray(arr, size = 150) {
+  const chunks = [];
+  for (let i = 0; i < arr.length; i += size) {
+    chunks.push(arr.slice(i, i + size));
+  }
+  return chunks;
+}
+
+async function fetchInBatches(table, selectCols, idCol, ids, extraFn = null) {
+  if (!ids || ids.length === 0) return [];
+  const batches = chunkArray(ids, 150);
+  const results = await Promise.all(
+    batches.map(async (batch) => {
+      let q = supabase.from(table).select(selectCols).in(idCol, batch);
+      if (extraFn) q = extraFn(q);
+      const { data, error } = await q;
+      if (error) throw error;
+      return data || [];
+    })
+  );
+  return results.flat();
+}
+
+async function getWardenHostelId(staffId) {
+  const { data } = await supabase.from('hostel')
+    .select('hostel_id, hostel_name')
+    .eq('warden_id', staffId)
+    .maybeSingle();
+  return data || null;
+}
+
+async function createNotifications(entries = []) {
+  const valid = entries.filter((e) => e && e.user_email && e.message);
+  if (valid.length === 0) return;
+  try {
+    await supabase.from('notification').insert(
+      valid.map((e) => ({
+        user_email: e.user_email,
+        message: e.message.slice(0, 260),
+        is_read: false,
+      }))
+    );
+  } catch (err) {
+    console.warn('Notification insert warning:', err.message);
+  }
+}
+
+// ─── Strict JWT Auth & Role Guards ───────────────────────────────────────
+function requireAuth(req, res, next) {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
-  if (!token) return res.status(401).json({ error: 'No authentication token provided' });
-  jwt.verify(token, JWT_SECRET, (err, user) => {
-    if (err) return res.status(403).json({ error: 'Invalid or expired token' });
-    req.user = user;
+  if (!token) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in to continue.' });
+  }
+  jwt.verify(token, JWT_SECRET, (err, decoded) => {
+    if (err || !decoded || !decoded.id || !decoded.role) {
+      return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+    }
+    req.user = decoded;
+    req.actor = {
+      id: decoded.id,
+      email: decoded.email,
+      role: decoded.role,
+      name: decoded.name || decoded.email,
+      isAuthenticated: true,
+    };
     next();
   });
 }
 
-// ─── Dual-Mode Actor Middleware (Real Auth JWT OR Competition Demo Role) ──
-function resolveActor(req, res, next) {
+function optionalAuth(req, res, next) {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
-  const requestedRole = req.headers['x-workspace-role'] || req.query.role;
-
-  let jwtUser = null;
-  if (token) {
-    try {
-      jwtUser = jwt.verify(token, JWT_SECRET);
-    } catch {
-      jwtUser = null;
+  if (!token) return next();
+  jwt.verify(token, JWT_SECRET, (err, decoded) => {
+    if (!err && decoded && decoded.id && decoded.role) {
+      req.user = decoded;
     }
-  }
-
-  req.authUser = jwtUser;
-
-  // If authenticated AND no conflicting demo preview role is requested, use real JWT identity
-  if (jwtUser && (!requestedRole || requestedRole === jwtUser.role)) {
-    req.actor = {
-      id: jwtUser.id,
-      email: jwtUser.email,
-      role: jwtUser.role,
-      isAuthenticated: true,
-    };
-    return next();
-  }
-
-  // Competition Demo / Role Switcher persona mapping
-  const role = ['Student', 'Staff', 'Warden', 'Admin'].includes(requestedRole)
-    ? requestedRole
-    : (jwtUser?.role || 'Student');
-
-  if (role === 'Student') {
-    req.actor = { id: 1, email: 'raksham.dessai@campus.edu', role: 'Student', name: 'Raksham Dessai', isAuthenticated: false };
-  } else if (role === 'Staff') {
-    req.actor = { id: 5, email: 'anil.pai@campus.edu', role: 'Staff', name: 'Anil Pai', isAuthenticated: false };
-  } else if (role === 'Warden') {
-    req.actor = { id: 2, email: 'sunita.borkar@campus.edu', role: 'Warden', hostelId: 1, name: 'Sunita Borkar', isAuthenticated: false };
-  } else {
-    req.actor = { id: 1, email: 'rajesh.gawas@campus.edu', role: 'Admin', name: 'Rajesh Gawas', isAuthenticated: false };
-  }
-
-  next();
+    next();
+  });
 }
 
-function enrichStaffList(staffRows = [], workloadRows = []) {
+function requireRoles(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in to continue.' });
+    }
+    if (!allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({
+        error: `Access denied. ${allowedRoles.join(' or ')} role required.`,
+      });
+    }
+    next();
+  };
+}
+
+function enrichStaffList(staffRows = [], workloadRows = [], includeEmail = true) {
   const loadMap = {};
-  workloadRows.forEach(w => {
+  workloadRows.forEach((w) => {
     loadMap[w.staff_id] = {
       active_assignments: w.active_assignments ?? 0,
       total_assignments: w.total_assignments ?? 0,
     };
   });
 
-  return staffRows.map(s => {
+  return staffRows.map((s) => {
     const role = (s.designation === 'Admin')
       ? 'Admin'
       : (s.designation && s.designation.toLowerCase().includes('warden'))
         ? 'Warden'
         : 'Staff';
     const wl = loadMap[s.staff_id] || { active_assignments: 0, total_assignments: 0 };
-    return {
-      ...s,
+    const base = {
+      staff_id: s.staff_id,
+      first_name: s.first_name,
+      last_name: s.last_name,
+      designation: s.designation,
+      dept_id: s.dept_id,
+      department: s.department,
       role,
       Role: role,
-      is_available: true,
-      isAvailable: true,
       active_assignments: wl.active_assignments,
       total_assignments: wl.total_assignments,
     };
+    if (includeEmail) base.email = s.email;
+    return base;
   });
 }
 
@@ -154,14 +233,14 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     message: 'Campus Complaint Tracker Backend API is running',
-    version: '2.0.0',
+    version: '2.1.0',
     endpoints: {
       health: '/api/health',
       lookups: '/api/lookups',
       complaints: '/api/complaints',
       insights: '/api/insights',
-      inspector: '/api/inspector',
       auditLog: '/api/audit-log',
+      notifications: '/api/notifications',
     },
   });
 });
@@ -171,28 +250,34 @@ app.get('/api/health', (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 2. LOOKUP DATA (Hostel, Category, Department, Staff)
+// 2. LOOKUP DATA (Hostels, Categories, Departments; Staff roster details only if signed in)
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/lookups', async (req, res) => {
+app.get('/api/lookups', optionalAuth, async (req, res) => {
   const sql = `
     SELECT * FROM hostel ORDER BY hostel_name;
-    SELECT c.*, d.dept_name FROM category c JOIN department d ON d.dept_id = c.dept_id ORDER BY c.category_name;
-    SELECT * FROM department ORDER BY dept_name;
-    SELECT s.*, d.dept_name, COUNT(sa.assignment_id) FILTER (WHERE sa.unassigned_at IS NULL) AS active_assignments
-      FROM staff s LEFT JOIN department d ON d.dept_id = s.dept_id
-      LEFT JOIN staff_assignment sa ON sa.staff_id = s.staff_id GROUP BY s.staff_id, d.dept_name;
+    SELECT c.*, d.dept_name FROM category c JOIN department d ON d.dept_id = c.dept_id ORDER BY c.category_id;
+    SELECT * FROM department ORDER BY dept_id;
   `;
   logQuery('GET_LOOKUPS', sql);
   try {
-    const [hostelsRes, categoriesRes, departmentsRes, staffRes, workloadRes] = await Promise.all([
-      supabase.from('hostel').select('*').order('hostel_id'),
+    const includeStaff = Boolean(req.user && ['Warden', 'Admin'].includes(req.user.role));
+    const queries = [
+      supabase.from('hostel').select('hostel_id, hostel_name, warden_id').order('hostel_id'),
       supabase.from('category').select('*, department:dept_id(dept_id, dept_name)').order('category_id'),
       supabase.from('department').select('*').order('dept_id'),
-      supabase.from('staff').select('staff_id, first_name, last_name, designation, email, dept_id, department:dept_id(dept_id, dept_name)').order('staff_id'),
-      supabase.from('v_staff_workload').select('*'),
-    ]);
+    ];
+    if (includeStaff) {
+      queries.push(
+        supabase.from('staff').select('staff_id, first_name, last_name, designation, email, dept_id, department:dept_id(dept_id, dept_name)').order('staff_id'),
+        supabase.from('v_staff_workload').select('*')
+      );
+    }
 
-    const enrichedStaff = enrichStaffList(staffRes.data || [], workloadRes.data || []);
+    const [hostelsRes, categoriesRes, departmentsRes, staffRes, workloadRes] = await Promise.all(queries);
+
+    const enrichedStaff = includeStaff
+      ? enrichStaffList(staffRes?.data || [], workloadRes?.data || [], req.user.role === 'Admin')
+      : [];
 
     res.json({
       hostels: hostelsRes.data || [],
@@ -208,7 +293,6 @@ app.get('/api/lookups', async (req, res) => {
   }
 });
 
-// Categories only
 app.get('/api/categories', async (req, res) => {
   const sql = `SELECT c.*, d.dept_name FROM category c JOIN department d ON d.dept_id = c.dept_id ORDER BY c.category_id;`;
   logQuery('GET_CATEGORIES', sql);
@@ -223,10 +307,12 @@ app.get('/api/categories', async (req, res) => {
   }
 });
 
-// Update SLA days for a category (CHECK sla_days > 0)
-app.patch('/api/categories/:id/sla', resolveActor, async (req, res) => {
-  const { id } = req.params;
+// Admin-only: Update SLA days for a category (CHECK sla_days BETWEEN 1 AND 60)
+app.patch('/api/categories/:id/sla', requireAuth, requireRoles('Admin'), async (req, res) => {
+  const id = parseInt(req.params.id, 10);
   const days = parseInt(req.body.sla_days, 10);
+  if (isNaN(id)) return res.status(400).json({ error: 'Invalid category ID.' });
+
   const sql = `UPDATE category SET sla_days = ${days} WHERE category_id = ${id} RETURNING *;`;
   logQuery('UPDATE_CATEGORY_SLA', sql);
 
@@ -237,7 +323,7 @@ app.patch('/api/categories/:id/sla', resolveActor, async (req, res) => {
       { k: 'dim', t: 'Statement rolled back. 0 rows affected.' },
     ]);
     return res.status(400).json({
-      error: 'CHECK constraint failed: SLA days must be at least 1 and at most 60.',
+      error: 'SLA days must be between 1 and 60.',
       sql,
       inspectorEvents,
     });
@@ -262,8 +348,7 @@ app.patch('/api/categories/:id/sla', resolveActor, async (req, res) => {
   }
 });
 
-// All staff (for roster & workload)
-app.get('/api/staff', resolveActor, async (req, res) => {
+app.get('/api/staff', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
   const sql = `SELECT * FROM v_staff_workload ORDER BY active_assignments DESC;`;
   logQuery('GET_STAFF_ROSTER', sql);
   try {
@@ -274,7 +359,7 @@ app.get('/api/staff', resolveActor, async (req, res) => {
       supabase.from('v_staff_workload').select('*'),
     ]);
     if (staffRes.error) throw staffRes.error;
-    const enriched = enrichStaffList(staffRes.data || [], workloadRes.data || []);
+    const enriched = enrichStaffList(staffRes.data || [], workloadRes.data || [], req.user.role === 'Admin');
     res.json({ staff: enriched, sql });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -284,29 +369,38 @@ app.get('/api/staff', resolveActor, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────
 // 3. AUTH — STUDENT REGISTER
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/auth/student/register', async (req, res) => {
+app.post('/api/auth/student/register', authLimiter, async (req, res) => {
   const { firstName, lastName, email, roomNo, hostelId, password, phone } = req.body;
 
-  const cleanEmail = email ? email.trim() : '';
-  const cleanPassword = password ? password.trim() : '';
-  const cleanFirst = firstName ? firstName.trim() : '';
-  const cleanLast = lastName ? lastName.trim() : '';
-  const cleanRoom = roomNo ? roomNo.trim() : '';
-  const cleanPhone = phone ? phone.trim() : '';
+  const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+  const cleanPassword = password ? String(password).trim() : '';
+  const cleanFirst = firstName ? String(firstName).trim() : '';
+  const cleanLast = lastName ? String(lastName).trim() : '';
+  const cleanRoom = roomNo ? String(roomNo).trim() : '';
+  const cleanPhone = phone ? String(phone).replace(/[\s\-()]/g, '').trim() : '';
   const validHostelId = parseInt(hostelId, 10);
 
   if (!cleanEmail || !cleanFirst || !cleanLast || !cleanRoom || isNaN(validHostelId) || !cleanPassword) {
-    return res.status(400).json({ error: 'All fields are required (first name, last name, room, hostel, email, password).' });
+    return res.status(400).json({ error: 'All required fields (first name, last name, room, hostel, email, password) must be filled.' });
   }
-  if (cleanPassword.length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+  if (cleanPassword.length < 6 || cleanPassword.length > 128) {
+    return res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
   }
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   if (!emailRegex.test(cleanEmail)) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
+  if (cleanPhone && !/^[+]?[0-9]{10,15}$/.test(cleanPhone)) {
+    return res.status(400).json({ error: 'Phone number must be 10–15 digits (optional + country code).' });
+  }
 
   try {
+    const { data: hostelExists } = await supabase.from('hostel')
+      .select('hostel_id').eq('hostel_id', validHostelId).maybeSingle();
+    if (!hostelExists) {
+      return res.status(400).json({ error: 'Selected hostel does not exist.' });
+    }
+
     const checkSql = `SELECT student_id FROM student WHERE LOWER(email) = LOWER('${cleanEmail}');`;
     logQuery('CHECK_STUDENT_EXISTS', checkSql);
     const { data: existing } = await supabase.from('student')
@@ -317,13 +411,13 @@ app.post('/api/auth/student/register', async (req, res) => {
         { k: 'rej', t: `UNIQUE constraint check: email '${cleanEmail}' already exists.` },
       ]);
       return res.status(409).json({
-        error: 'This email is already registered. Please switch to Sign In.',
+        error: 'This email is already registered. Please sign in instead.',
         inspectorEvents,
       });
     }
 
     const password_hash = await bcrypt.hash(cleanPassword, 10);
-    const insertSql = `INSERT INTO student (first_name, last_name, email, room_no, hostel_id, password_hash) VALUES ('${cleanFirst}', '${cleanLast}', '${cleanEmail}', '${cleanRoom}', ${validHostelId}, '[BCRYPT_HASH]') RETURNING student_id;`;
+    const insertSql = `INSERT INTO student (first_name, last_name, email, room_no, hostel_id, password_hash) VALUES ('${cleanFirst.replace(/'/g, "''")}', '${cleanLast.replace(/'/g, "''")}', '${cleanEmail}', '${cleanRoom.replace(/'/g, "''")}', ${validHostelId}, '[BCRYPT_HASH]') RETURNING student_id;`;
     logQuery('REGISTER_STUDENT', insertSql);
 
     const { data: student, error: insertErr } = await supabase.from('student')
@@ -345,7 +439,7 @@ app.post('/api/auth/student/register', async (req, res) => {
       { k: 'ok', t: `1 row inserted into student (student_id=${student.student_id}).` },
     ];
 
-    if (cleanPhone && cleanPhone.length >= 7) {
+    if (cleanPhone) {
       await supabase.from('student_phone').insert({
         student_id: student.student_id,
         phone_number: cleanPhone,
@@ -357,9 +451,10 @@ app.post('/api/auth/student/register', async (req, res) => {
     }
 
     const inspectorEvents = pushInspectorEvents(events);
+    const fullName = `${student.first_name} ${student.last_name}`.trim();
 
     const token = jwt.sign(
-      { id: student.student_id, email: student.email, role: 'Student' },
+      { id: student.student_id, email: student.email, role: 'Student', name: fullName },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -381,15 +476,15 @@ app.post('/api/auth/student/register', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────
 // 4. AUTH — STUDENT LOGIN
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/auth/student/login', async (req, res) => {
+app.post('/api/auth/student/login', authLimiter, async (req, res) => {
   const { email, password } = req.body;
-  const cleanEmail = email ? email.trim() : '';
-  const cleanPassword = password ? password.trim() : '';
+  const cleanEmail = email ? String(email).trim() : '';
+  const cleanPassword = password ? String(password).trim() : '';
   if (!cleanEmail || !cleanPassword) {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
-  const loginSql = `SELECT s.*, h.hostel_name FROM student s JOIN hostel h ON h.hostel_id = s.hostel_id WHERE LOWER(s.email) = LOWER('${cleanEmail}');`;
+  const loginSql = `SELECT s.*, h.hostel_name FROM student s JOIN hostel h ON h.hostel_id = s.hostel_id WHERE LOWER(s.email) = LOWER('${cleanEmail.replace(/'/g, "''")}');`;
   logQuery('STUDENT_LOGIN', loginSql);
 
   try {
@@ -398,35 +493,34 @@ app.post('/api/auth/student/login', async (req, res) => {
       .ilike('email', cleanEmail)
       .maybeSingle();
 
-    if (error || !student) {
+    if (error || !student || !student.password_hash) {
       const inspectorEvents = pushInspectorEvents([
         { k: 'sql', t: loginSql },
-        { k: 'rej', t: `0 rows returned for '${cleanEmail}'. Authentication rejected.` },
+        { k: 'rej', t: `0 matching active credentials for '${cleanEmail}'.` },
       ]);
-      return res.status(401).json({ error: 'No student account found with that email.', inspectorEvents });
+      return res.status(401).json({ error: 'Invalid email or password.', inspectorEvents });
     }
 
-    if (student.password_hash) {
-      const valid = await bcrypt.compare(cleanPassword, student.password_hash);
-      if (!valid) {
-        const inspectorEvents = pushInspectorEvents([
-          { k: 'sql', t: loginSql },
-          { k: 'rej', t: `Bcrypt verification failed for student '${cleanEmail}'.` },
-        ]);
-        return res.status(401).json({ error: 'Incorrect password. Please try again.', inspectorEvents });
-      }
+    const valid = await bcrypt.compare(cleanPassword, student.password_hash);
+    if (!valid) {
+      const inspectorEvents = pushInspectorEvents([
+        { k: 'sql', t: loginSql },
+        { k: 'rej', t: `Password verification failed for student '${cleanEmail}'.` },
+      ]);
+      return res.status(401).json({ error: 'Incorrect password. Please try again.', inspectorEvents });
     }
 
     const { password_hash, ...safeStudent } = student;
+    const fullName = `${student.first_name} ${student.last_name}`.trim();
     const token = jwt.sign(
-      { id: student.student_id, email: student.email, role: 'Student' },
+      { id: student.student_id, email: student.email, role: 'Student', name: fullName },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
 
     const inspectorEvents = pushInspectorEvents([
       { k: 'sql', t: loginSql },
-      { k: 'ok', t: `Authenticated student #${student.student_id} (${student.first_name} ${student.last_name}). JWT issued.` },
+      { k: 'ok', t: `Authenticated student #${student.student_id} (${fullName}). JWT issued.` },
     ]);
 
     res.json({ token, profile: safeStudent, role: 'Student', sql: loginSql, inspectorEvents });
@@ -437,12 +531,12 @@ app.post('/api/auth/student/login', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 5. AUTH — STAFF / WARDEN / ADMIN LOGIN (Email, prefix, or numeric staff_id)
+// 5. AUTH — STAFF / WARDEN / ADMIN LOGIN
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/auth/staff/login', async (req, res) => {
+app.post('/api/auth/staff/login', authLimiter, async (req, res) => {
   const { email, password } = req.body;
   const cleanId = email ? String(email).trim() : '';
-  const cleanPassword = password ? password.trim() : '';
+  const cleanPassword = password ? String(password).trim() : '';
 
   if (!cleanId || !cleanPassword) {
     return res.status(400).json({ error: 'Official email (or Staff ID) and password are required.' });
@@ -452,7 +546,7 @@ app.post('/api/auth/staff/login', async (req, res) => {
   const lookupEmail = cleanId.includes('@') ? cleanId : `${cleanId}@campus.edu`;
   const staffSql = isNumericId
     ? `SELECT st.*, d.dept_name, h.hostel_id, h.hostel_name FROM staff st LEFT JOIN department d ON d.dept_id = st.dept_id LEFT JOIN hostel h ON h.warden_id = st.staff_id WHERE st.staff_id = ${cleanId};`
-    : `SELECT st.*, d.dept_name, h.hostel_id, h.hostel_name FROM staff st LEFT JOIN department d ON d.dept_id = st.dept_id LEFT JOIN hostel h ON h.warden_id = st.staff_id WHERE LOWER(st.email) = LOWER('${lookupEmail}');`;
+    : `SELECT st.*, d.dept_name, h.hostel_id, h.hostel_name FROM staff st LEFT JOIN department d ON d.dept_id = st.dept_id LEFT JOIN hostel h ON h.warden_id = st.staff_id WHERE LOWER(st.email) = LOWER('${lookupEmail.replace(/'/g, "''")}');`;
 
   logQuery('STAFF_LOGIN', staffSql);
 
@@ -461,30 +555,24 @@ app.post('/api/auth/staff/login', async (req, res) => {
     query = isNumericId ? query.eq('staff_id', parseInt(cleanId, 10)) : query.ilike('email', lookupEmail);
     const { data: staff, error } = await query.maybeSingle();
 
-    if (error || !staff) {
+    if (error || !staff || !staff.password_hash) {
       const inspectorEvents = pushInspectorEvents([
         { k: 'sql', t: staffSql },
-        { k: 'rej', t: `0 staff rows matched '${cleanId}'.` },
+        { k: 'rej', t: `0 matching staff accounts for '${cleanId}'.` },
       ]);
-      return res.status(401).json({ error: 'No staff or admin account found for that email/ID.', inspectorEvents });
+      return res.status(401).json({ error: 'Invalid credentials or staff ID.', inspectorEvents });
     }
 
-    if (staff.password_hash) {
-      const valid = await bcrypt.compare(cleanPassword, staff.password_hash);
-      if (!valid) {
-        const inspectorEvents = pushInspectorEvents([
-          { k: 'sql', t: staffSql },
-          { k: 'rej', t: `Bcrypt check failed for staff '${staff.email}'.` },
-        ]);
-        return res.status(401).json({ error: 'Incorrect password. Please try again.', inspectorEvents });
-      }
+    const valid = await bcrypt.compare(cleanPassword, staff.password_hash);
+    if (!valid) {
+      const inspectorEvents = pushInspectorEvents([
+        { k: 'sql', t: staffSql },
+        { k: 'rej', t: `Password check failed for staff '${staff.email}'.` },
+      ]);
+      return res.status(401).json({ error: 'Incorrect password. Please try again.', inspectorEvents });
     }
 
-    const { data: hostelRow } = await supabase.from('hostel')
-      .select('hostel_id, hostel_name')
-      .eq('warden_id', staff.staff_id)
-      .maybeSingle();
-
+    const hostelRow = await getWardenHostelId(staff.staff_id);
     if (hostelRow) {
       staff.hostel_id = hostelRow.hostel_id;
       staff.hostel_name = hostelRow.hostel_name;
@@ -496,15 +584,16 @@ app.post('/api/auth/staff/login', async (req, res) => {
     else if (hostelRow) role = 'Warden';
 
     const { password_hash, ...safeStaff } = staff;
+    const fullName = `${staff.first_name} ${staff.last_name}`.trim();
     const token = jwt.sign(
-      { id: staff.staff_id, email: staff.email, role },
+      { id: staff.staff_id, email: staff.email, role, name: fullName },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
 
     const inspectorEvents = pushInspectorEvents([
       { k: 'sql', t: staffSql },
-      { k: 'ok', t: `Authenticated ${role} #${staff.staff_id} (${staff.first_name} ${staff.last_name}).` },
+      { k: 'ok', t: `Authenticated ${role} #${staff.staff_id} (${fullName}).` },
     ]);
 
     res.json({ token, profile: safeStaff, role, sql: staffSql, inspectorEvents });
@@ -517,7 +606,7 @@ app.post('/api/auth/staff/login', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────
 // 6. AUTH — GET CURRENT PROFILE
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/auth/me', authenticateToken, async (req, res) => {
+app.get('/api/auth/me', requireAuth, async (req, res) => {
   try {
     const { id, role } = req.user;
     if (role === 'Student') {
@@ -532,8 +621,7 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
         .select('staff_id, first_name, last_name, designation, email, department:dept_id(dept_id, dept_name)')
         .eq('staff_id', id).maybeSingle();
       if (error || !staff) return res.status(404).json({ error: 'Staff account not found' });
-      const { data: hostelRow } = await supabase.from('hostel')
-        .select('hostel_id, hostel_name').eq('warden_id', id).maybeSingle();
+      const hostelRow = await getWardenHostelId(id);
       if (hostelRow) {
         staff.hostel_id = hostelRow.hostel_id;
         staff.hostel_name = hostelRow.hostel_name;
@@ -547,76 +635,83 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 7. COMPLAINTS — GET (Role-filtered, enriched with status_history + feedback)
+// 7. COMPLAINTS — GET (Strict RBAC + Paginated & Batch-Safe for 1000+ Users)
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/complaints', resolveActor, async (req, res) => {
-  const { id, role } = req.actor;
+app.get('/api/complaints', requireAuth, async (req, res) => {
+  const { id, role } = req.user;
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 150, 1), 250);
+  const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+  const statusFilter = req.query.status ? String(req.query.status).trim() : '';
+
   let sqlText = `SELECT * FROM v_complaint_details`;
 
   try {
-    let query = supabase.from('v_complaint_details').select('*');
+    let query = supabase.from('v_complaint_details').select('*', { count: 'exact' });
     let skipEmpty = false;
 
     if (role === 'Student') {
-      sqlText += ` WHERE student_id = ${id} ORDER BY created_at DESC;`;
-      query = query.eq('student_id', id).order('created_at', { ascending: false });
+      sqlText += ` WHERE student_id = ${id}`;
+      query = query.eq('student_id', id);
     } else if (role === 'Staff') {
-      sqlText = `SELECT vcd.* FROM v_complaint_details vcd JOIN staff_assignment sa ON sa.complaint_id = vcd.complaint_id WHERE sa.staff_id = ${id} AND sa.unassigned_at IS NULL ORDER BY vcd.created_at DESC;`;
+      sqlText = `SELECT vcd.* FROM v_complaint_details vcd JOIN staff_assignment sa ON sa.complaint_id = vcd.complaint_id WHERE sa.staff_id = ${id} AND sa.unassigned_at IS NULL`;
       const { data: assignments } = await supabase.from('staff_assignment')
         .select('complaint_id').eq('staff_id', id).is('unassigned_at', null);
-      const ids = (assignments || []).map(a => a.complaint_id);
+      const ids = (assignments || []).map((a) => a.complaint_id);
       if (ids.length === 0) {
         skipEmpty = true;
       } else {
-        query = query.in('complaint_id', ids).order('created_at', { ascending: false });
+        query = query.in('complaint_id', ids);
       }
     } else if (role === 'Warden') {
-      const { data: hostelRow } = await supabase.from('hostel')
-        .select('hostel_id').eq('warden_id', id).maybeSingle();
-      const hostelId = hostelRow?.hostel_id ?? req.actor.hostelId ?? req.query.hostelId;
-      if (hostelId) {
-        sqlText += ` WHERE hostel_id = ${hostelId} ORDER BY created_at DESC;`;
-        query = query.eq('hostel_id', hostelId).order('created_at', { ascending: false });
+      const hostelRow = await getWardenHostelId(id);
+      if (!hostelRow?.hostel_id) {
+        skipEmpty = true;
       } else {
-        query = query.order('created_at', { ascending: false });
-        sqlText += ` ORDER BY created_at DESC;`;
+        sqlText += ` WHERE hostel_id = ${hostelRow.hostel_id}`;
+        query = query.eq('hostel_id', hostelRow.hostel_id);
       }
-    } else {
-      sqlText += ` ORDER BY created_at DESC;`;
-      query = query.order('created_at', { ascending: false });
     }
+
+    if (!skipEmpty && statusFilter && ['Open', 'Assigned', 'In-Progress', 'Resolved', 'Escalated'].includes(statusFilter)) {
+      query = query.eq('status', statusFilter);
+      sqlText += (sqlText.includes('WHERE') ? ' AND ' : ' WHERE ') + `status = '${statusFilter}'`;
+    }
+
+    sqlText += ` ORDER BY created_at DESC LIMIT ${limit} OFFSET ${offset};`;
+    query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
 
     logQuery('GET_COMPLAINTS', sqlText);
 
-    const complaintsRes = skipEmpty ? { data: [], error: null } : await query;
+    const complaintsRes = skipEmpty ? { data: [], count: 0, error: null } : await query;
     if (complaintsRes.error) throw complaintsRes.error;
     const rows = complaintsRes.data || [];
+    const totalCount = complaintsRes.count ?? rows.length;
 
-    const cIds = rows.map(r => r.complaint_id);
+    const cIds = rows.map((r) => r.complaint_id);
     let histMap = {};
     let fbMap = {};
     let staffIdMap = {};
 
     if (cIds.length > 0) {
-      const [histRes, fbRes, assignRes] = await Promise.all([
-        supabase.from('status_history').select('*').in('complaint_id', cIds).order('history_num', { ascending: true }),
-        supabase.from('feedback').select('*').in('complaint_id', cIds),
-        supabase.from('staff_assignment').select('complaint_id, staff_id').in('complaint_id', cIds).is('unassigned_at', null),
+      const [histRows, fbRows, assignRows] = await Promise.all([
+        fetchInBatches('status_history', '*', 'complaint_id', cIds, (q) => q.order('history_num', { ascending: true })),
+        fetchInBatches('feedback', '*', 'complaint_id', cIds),
+        fetchInBatches('staff_assignment', 'complaint_id, staff_id', 'complaint_id', cIds, (q) => q.is('unassigned_at', null)),
       ]);
 
-      (histRes.data || []).forEach(h => {
+      histRows.forEach((h) => {
         if (!histMap[h.complaint_id]) histMap[h.complaint_id] = [];
         histMap[h.complaint_id].push(h);
       });
-      (fbRes.data || []).forEach(f => {
+      fbRows.forEach((f) => {
         fbMap[f.complaint_id] = f;
       });
-      (assignRes.data || []).forEach(a => {
+      assignRows.forEach((a) => {
         staffIdMap[a.complaint_id] = a.staff_id;
       });
     }
 
-    const enriched = rows.map(r => ({
+    const enriched = rows.map((r) => ({
       ...r,
       assigned_staff_id: staffIdMap[r.complaint_id] || null,
       history: histMap[r.complaint_id] || [],
@@ -625,10 +720,17 @@ app.get('/api/complaints', resolveActor, async (req, res) => {
 
     const inspectorEvents = req.query.silent ? [] : pushInspectorEvents([
       { k: 'sql', t: sqlText },
-      { k: 'dim', t: `Returned ${enriched.length} row(s) via ${role} view.` },
+      { k: 'dim', t: `Returned ${enriched.length} of ${totalCount} row(s) via ${role} view.` },
     ]);
 
-    res.json({ complaints: enriched, sql: sqlText, inspectorEvents, demoDayOffset });
+    res.json({
+      complaints: enriched,
+      totalCount,
+      hasMore: offset + enriched.length < totalCount,
+      sql: sqlText,
+      inspectorEvents,
+      demoDayOffset,
+    });
   } catch (err) {
     console.error('Fetch complaints error:', err);
     res.status(500).json({ error: err.message });
@@ -636,34 +738,53 @@ app.get('/api/complaints', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 8. COMPLAINTS — FILE NEW
+// 8. COMPLAINTS — FILE NEW (Students for self; Admin optionally for a student)
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/complaints', resolveActor, async (req, res) => {
+app.post('/api/complaints', requireAuth, requireRoles('Student', 'Admin'), async (req, res) => {
   const { description, categoryId } = req.body;
-  const studentId = req.actor.role === 'Student' ? req.actor.id : (req.body.studentId || 1);
+  const studentId = req.user.role === 'Student' ? req.user.id : (parseInt(req.body.studentId, 10) || 1);
   const catId = parseInt(categoryId, 10);
 
-  if (!description || !description.trim() || isNaN(catId)) {
-    return res.status(400).json({ error: 'Complaint description and valid category are required.' });
+  const cleanDesc = description ? String(description).trim() : '';
+  if (cleanDesc.length < 5 || cleanDesc.length > 500 || isNaN(catId)) {
+    return res.status(400).json({ error: 'Complaint description must be 5–500 characters and include a valid category.' });
   }
 
-  const cleanDesc = description.trim();
   const insertSql = `INSERT INTO complaint (description, student_id, category_id, status) VALUES ('${cleanDesc.replace(/'/g, "''")}', ${studentId}, ${catId}, 'Open') RETURNING *;`;
   logQuery('FILE_COMPLAINT', insertSql);
 
   try {
-    const { data: cat } = await supabase.from('category').select('category_name, sla_days').eq('category_id', catId).maybeSingle();
+    const [{ data: cat }, { data: studentInfo }] = await Promise.all([
+      supabase.from('category').select('category_id, category_name, sla_days').eq('category_id', catId).maybeSingle(),
+      supabase.from('student').select('student_id, first_name, last_name, room_no, hostel_id, hostel:hostel_id(hostel_name, warden_id)').eq('student_id', studentId).maybeSingle(),
+    ]);
+
+    if (!cat) return res.status(400).json({ error: 'Selected category not found.' });
+    if (!studentInfo) return res.status(404).json({ error: 'Student account not found.' });
+
     const { data: newComplaint, error } = await supabase.from('complaint')
       .insert({ description: cleanDesc, student_id: studentId, category_id: catId, status: 'Open' })
       .select().single();
     if (error) throw error;
 
-    const { data: detailRow } = await supabase.from('v_complaint_details')
-      .select('*').eq('complaint_id', newComplaint.complaint_id).maybeSingle();
-    const { data: histRows } = await supabase.from('status_history')
-      .select('*').eq('complaint_id', newComplaint.complaint_id).order('history_num', { ascending: true });
+    const [{ data: detailRow }, { data: histRows }] = await Promise.all([
+      supabase.from('v_complaint_details').select('*').eq('complaint_id', newComplaint.complaint_id).maybeSingle(),
+      supabase.from('status_history').select('*').eq('complaint_id', newComplaint.complaint_id).order('history_num', { ascending: true }),
+    ]);
 
-    const slaDays = cat?.sla_days || 2;
+    // Notify hostel warden
+    if (studentInfo.hostel?.warden_id) {
+      const { data: wardenStaff } = await supabase.from('staff')
+        .select('email').eq('staff_id', studentInfo.hostel.warden_id).maybeSingle();
+      if (wardenStaff?.email) {
+        await createNotifications([{
+          user_email: wardenStaff.email,
+          message: `New #${newComplaint.complaint_id} (${cat.category_name}) filed by ${studentInfo.first_name} (${studentInfo.room_no}).`,
+        }]);
+      }
+    }
+
+    const slaDays = cat.sla_days || 2;
     const inspectorEvents = pushInspectorEvents([
       { k: 'sql', t: insertSql },
       { k: 'trig', t: `AFTER INSERT trg_complaint_status_log → sla_due = CURRENT_DATE + ${slaDays} days; row #1 logged in status_history.` },
@@ -671,7 +792,7 @@ app.post('/api/complaints', resolveActor, async (req, res) => {
     ]);
 
     res.status(201).json({
-      message: 'Complaint lodged successfully',
+      message: 'Complaint submitted successfully',
       complaint: { ...(detailRow || newComplaint), history: histRows || [] },
       sql: insertSql,
       inspectorEvents,
@@ -683,10 +804,12 @@ app.post('/api/complaints', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 9. COMPLAINTS — GET DETAIL + HISTORY
+// 9. COMPLAINTS — GET SINGLE DETAIL (With strict ownership/hostel/staff check)
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/complaints/:id', resolveActor, async (req, res) => {
-  const complaintId = req.params.id;
+app.get('/api/complaints/:id', requireAuth, async (req, res) => {
+  const complaintId = parseInt(req.params.id, 10);
+  if (isNaN(complaintId)) return res.status(400).json({ error: 'Invalid complaint ID.' });
+
   const detailSql = `SELECT * FROM v_complaint_details WHERE complaint_id = ${complaintId};`;
   const historySql = `SELECT * FROM status_history WHERE complaint_id = ${complaintId} ORDER BY history_num ASC;`;
   logQuery('GET_COMPLAINT_DETAIL_FULL', `${detailSql}\n${historySql}`);
@@ -701,8 +824,29 @@ app.get('/api/complaints/:id', resolveActor, async (req, res) => {
       supabase.from('feedback').select('*').eq('complaint_id', complaintId).maybeSingle(),
     ]);
 
+    const detail = detailRes.data;
+    if (!detail) return res.status(404).json({ error: 'Complaint not found.' });
+
+    // Strict RBAC verification
+    const { id, role } = req.user;
+    if (role === 'Student' && detail.student_id !== id) {
+      return res.status(403).json({ error: 'Access denied to another student’s complaint.' });
+    }
+    if (role === 'Staff') {
+      const assignedActive = (assignRes.data || []).some((a) => a.staff_id === id && !a.unassigned_at);
+      if (!assignedActive) {
+        return res.status(403).json({ error: 'Access denied. This complaint is not assigned to you.' });
+      }
+    }
+    if (role === 'Warden') {
+      const hostelRow = await getWardenHostelId(id);
+      if (!hostelRow || detail.hostel_id !== hostelRow.hostel_id) {
+        return res.status(403).json({ error: 'Access denied to another hostel’s complaint.' });
+      }
+    }
+
     res.json({
-      detail: detailRes.data,
+      detail,
       history: historyRes.data || [],
       assignments: assignRes.data || [],
       feedback: fbRes.data || null,
@@ -715,25 +859,45 @@ app.get('/api/complaints/:id', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 10. COMPLAINTS — UPDATE STATUS (With State Machine Guard trg_status_guard!)
+// 10. COMPLAINTS — UPDATE STATUS (Staff assigned / Warden hostel / Admin + State Machine Guard)
 // ─────────────────────────────────────────────────────────────────────────
-app.patch('/api/complaints/:id/status', resolveActor, async (req, res) => {
+app.patch('/api/complaints/:id/status', requireAuth, requireRoles('Staff', 'Warden', 'Admin'), async (req, res) => {
   const complaintId = parseInt(req.params.id, 10);
   const { status: targetStatus, remarks } = req.body;
 
-  if (!targetStatus) return res.status(400).json({ error: 'Status is required' });
+  if (isNaN(complaintId) || !targetStatus) {
+    return res.status(400).json({ error: 'Valid complaint ID and status are required.' });
+  }
 
   const updateSql = `UPDATE complaint SET status = '${targetStatus}', updated_at = now() WHERE complaint_id = ${complaintId} RETURNING *;`;
   logQuery('UPDATE_COMPLAINT_STATUS', updateSql);
 
   try {
-    const { data: current, error: fetchErr } = await supabase.from('complaint')
-      .select('complaint_id, status')
+    const { data: current, error: fetchErr } = await supabase.from('v_complaint_details')
+      .select('complaint_id, status, hostel_id, student_id, student_email, category_name')
       .eq('complaint_id', complaintId)
       .maybeSingle();
 
     if (fetchErr || !current) {
       return res.status(404).json({ error: `Complaint #${complaintId} not found.` });
+    }
+
+    // Scope enforcement for Staff & Warden
+    if (req.user.role === 'Staff') {
+      const { data: activeAssign } = await supabase.from('staff_assignment')
+        .select('assignment_id')
+        .eq('complaint_id', complaintId)
+        .eq('staff_id', req.user.id)
+        .is('unassigned_at', null)
+        .maybeSingle();
+      if (!activeAssign) {
+        return res.status(403).json({ error: 'You can only update complaints assigned to you.' });
+      }
+    } else if (req.user.role === 'Warden') {
+      const hostelRow = await getWardenHostelId(req.user.id);
+      if (!hostelRow || current.hostel_id !== hostelRow.hostel_id) {
+        return res.status(403).json({ error: 'You can only update complaints in your own hostel.' });
+      }
     }
 
     const fromStatus = current.status;
@@ -761,9 +925,8 @@ app.patch('/api/complaints/:id/status', resolveActor, async (req, res) => {
       .select().single();
     if (error) throw error;
 
-    const actorLabel = req.actor?.name
-      ? `${req.actor.name} (${req.actor.role})`
-      : (req.actor?.email || req.actor?.role || 'Staff');
+    const actorLabel = `${req.user.name} (${req.user.role})`;
+    const cleanRemarks = remarks ? String(remarks).trim().slice(0, 300) : '';
 
     const { data: latestHist } = await supabase.from('status_history')
       .select('history_num')
@@ -776,10 +939,18 @@ app.patch('/api/complaints/:id/status', resolveActor, async (req, res) => {
       await supabase.from('status_history')
         .update({
           changed_by: actorLabel,
-          note: remarks || `Status transitioned from ${fromStatus} to ${targetStatus}`,
+          note: cleanRemarks || `Status updated from ${fromStatus} to ${targetStatus}`,
         })
         .eq('complaint_id', complaintId)
         .eq('history_num', latestHist.history_num);
+    }
+
+    // Send real notification to Student
+    if (current.student_email) {
+      await createNotifications([{
+        user_email: current.student_email,
+        message: `Ticket #${complaintId} (${current.category_name}) is now ${targetStatus}${cleanRemarks ? `: "${cleanRemarks}"` : '.'}`,
+      }]);
     }
 
     const inspectorEvents = pushInspectorEvents([
@@ -802,19 +973,31 @@ app.patch('/api/complaints/:id/status', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 11. COMPLAINTS — ASSIGN STAFF (Manual OR Least-Busy Stored Procedure!)
+// 11. COMPLAINTS — ASSIGN STAFF (Strictly Warden for own hostel OR Admin)
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/complaints/:id/assign', resolveActor, async (req, res) => {
+app.post('/api/complaints/:id/assign', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
   const complaintId = parseInt(req.params.id, 10);
   let { staffId, mode } = req.body || {};
+  if (isNaN(complaintId)) return res.status(400).json({ error: 'Invalid complaint ID.' });
 
   try {
     const { data: comp, error: compErr } = await supabase.from('v_complaint_details')
-      .select('complaint_id, status, dept_id, handling_department')
+      .select('complaint_id, status, dept_id, hostel_id, handling_department, student_email, category_name')
       .eq('complaint_id', complaintId)
       .maybeSingle();
     if (compErr || !comp) {
       return res.status(404).json({ error: `Complaint #${complaintId} not found.` });
+    }
+
+    if (req.user.role === 'Warden') {
+      const hostelRow = await getWardenHostelId(req.user.id);
+      if (!hostelRow || comp.hostel_id !== hostelRow.hostel_id) {
+        return res.status(403).json({ error: 'Wardens can only assign tickets belonging to their own hostel.' });
+      }
+    }
+
+    if (comp.status === 'Resolved') {
+      return res.status(400).json({ error: 'Cannot assign staff to an already Resolved complaint.' });
     }
 
     let selectedStaff = null;
@@ -825,12 +1008,12 @@ app.post('/api/complaints/:id/assign', resolveActor, async (req, res) => {
         .select('*')
         .order('active_assignments', { ascending: true });
 
-      const candidates = (workloads || []).filter(w =>
+      const candidates = (workloads || []).filter((w) =>
         w.designation !== 'Admin' &&
         !(w.designation || '').toLowerCase().includes('warden')
       );
 
-      const deptMatch = candidates.filter(w => w.dept_id === comp.dept_id);
+      const deptMatch = candidates.filter((w) => w.dept_id === comp.dept_id);
       selectedStaff = deptMatch[0] || candidates[0];
 
       if (!selectedStaff) {
@@ -844,12 +1027,18 @@ app.post('/api/complaints/:id/assign', resolveActor, async (req, res) => {
         t: `SELECT staff_id, staff_name, active_assignments FROM v_staff_workload WHERE dept_id = ${comp.dept_id} ORDER BY active_assignments ASC LIMIT 1 FOR UPDATE; -- Chosen: ${selectedStaff.staff_name} (${selectedStaff.active_assignments} active)`,
       });
     } else {
+      const targetId = parseInt(staffId, 10);
       const { data: st } = await supabase.from('staff')
-        .select('staff_id, first_name, last_name, designation')
-        .eq('staff_id', staffId).maybeSingle();
-      selectedStaff = st
-        ? { staff_id: st.staff_id, staff_name: `${st.first_name} ${st.last_name}`, designation: st.designation }
-        : { staff_id: staffId, staff_name: `Staff #${staffId}` };
+        .select('staff_id, first_name, last_name, designation, email')
+        .eq('staff_id', targetId).maybeSingle();
+      if (!st) return res.status(404).json({ error: 'Selected technician does not exist.' });
+      selectedStaff = {
+        staff_id: st.staff_id,
+        staff_name: `${st.first_name} ${st.last_name}`,
+        designation: st.designation,
+        email: st.email,
+      };
+      staffId = st.staff_id;
     }
 
     await supabase.from('staff_assignment')
@@ -860,7 +1049,7 @@ app.post('/api/complaints/:id/assign', resolveActor, async (req, res) => {
     const assignSql = `INSERT INTO staff_assignment (staff_id, complaint_id, assigned_at) VALUES (${staffId}, ${complaintId}, now());`;
     logQuery('ASSIGN_STAFF_TO_COMPLAINT', assignSql);
     const { error: assignErr } = await supabase.from('staff_assignment')
-      .insert({ staff_id: parseInt(staffId, 10), complaint_id: complaintId, assigned_at: new Date().toISOString() });
+      .insert({ staff_id: staffId, complaint_id: complaintId, assigned_at: new Date().toISOString() });
     if (assignErr) throw assignErr;
 
     events.push({ k: 'sql', t: assignSql });
@@ -885,8 +1074,8 @@ app.post('/api/complaints/:id/assign', resolveActor, async (req, res) => {
       .limit(1)
       .maybeSingle();
 
-    const actorName = req.actor?.name || req.actor?.role || 'Warden';
-    const noteText = `assign_least_loaded() → ${selectedStaff.staff_name} (${selectedStaff.designation || 'Technician'})`;
+    const actorName = `${req.user.name} (${req.user.role})`;
+    const noteText = `Assigned to ${selectedStaff.staff_name} (${selectedStaff.designation || 'Technician'})`;
 
     if (latestHist && latestHist.new_status === 'Assigned') {
       await supabase.from('status_history')
@@ -905,6 +1094,18 @@ app.post('/api/complaints/:id/assign', resolveActor, async (req, res) => {
       });
     }
 
+    // Lookup assigned staff email if needed and create live notifications for both student & technician
+    let staffEmail = selectedStaff.email;
+    if (!staffEmail) {
+      const { data: sRow } = await supabase.from('staff').select('email').eq('staff_id', staffId).maybeSingle();
+      staffEmail = sRow?.email;
+    }
+
+    await createNotifications([
+      staffEmail ? { user_email: staffEmail, message: `You were assigned ticket #${complaintId} (${comp.category_name}).` } : null,
+      comp.student_email ? { user_email: comp.student_email, message: `${selectedStaff.staff_name} was assigned to your ticket #${complaintId}.` } : null,
+    ]);
+
     events.push({ k: 'trig', t: `AFTER UPDATE trg_audit → INSERT INTO status_history (#${complaintId}, '${selectedStaff.staff_name}')` });
     events.push({ k: 'sql', t: 'COMMIT;' });
     events.push({ k: 'ok', t: `Transaction committed. Assigned to ${selectedStaff.staff_name}.` });
@@ -922,13 +1123,24 @@ app.post('/api/complaints/:id/assign', resolveActor, async (req, res) => {
   }
 });
 
-// Unassign staff
-app.patch('/api/complaints/:id/unassign', resolveActor, async (req, res) => {
-  const complaintId = req.params.id;
-  const { staffId } = req.body;
+app.patch('/api/complaints/:id/unassign', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
+  const complaintId = parseInt(req.params.id, 10);
+  const staffId = parseInt(req.body.staffId, 10);
+  if (isNaN(complaintId) || isNaN(staffId)) return res.status(400).json({ error: 'Valid IDs required.' });
+
   const sql = `UPDATE staff_assignment SET unassigned_at = now() WHERE complaint_id = ${complaintId} AND staff_id = ${staffId};`;
   logQuery('UNASSIGN_STAFF', sql);
   try {
+    if (req.user.role === 'Warden') {
+      const [{ data: comp }, hostelRow] = await Promise.all([
+        supabase.from('v_complaint_details').select('hostel_id').eq('complaint_id', complaintId).maybeSingle(),
+        getWardenHostelId(req.user.id),
+      ]);
+      if (!comp || !hostelRow || comp.hostel_id !== hostelRow.hostel_id) {
+        return res.status(403).json({ error: 'Access denied to another hostel’s assignment.' });
+      }
+    }
+
     await supabase.from('staff_assignment')
       .update({ unassigned_at: new Date().toISOString() })
       .eq('complaint_id', complaintId)
@@ -940,22 +1152,58 @@ app.patch('/api/complaints/:id/unassign', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 12. AUDIT LOG FEED (status_history table)
+// 12. AUDIT LOG FEED (Strictly Warden [own hostel] & Admin [all hostels])
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/audit-log', resolveActor, async (req, res) => {
-  const sql = `SELECT sh.*, c.description, cat.category_name, h.hostel_name FROM status_history sh JOIN complaint c ON c.complaint_id = sh.complaint_id JOIN category cat ON cat.category_id = c.category_id JOIN student s ON s.student_id = c.student_id JOIN hostel h ON h.hostel_id = s.hostel_id ORDER BY sh.changed_at DESC LIMIT 100;`;
+app.get('/api/audit-log', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 120, 1), 250);
+  const sql = `SELECT sh.*, c.description, cat.category_name, h.hostel_name FROM status_history sh JOIN complaint c ON c.complaint_id = sh.complaint_id JOIN category cat ON cat.category_id = c.category_id JOIN student s ON s.student_id = c.student_id JOIN hostel h ON h.hostel_id = s.hostel_id ORDER BY sh.changed_at DESC LIMIT ${limit};`;
   logQuery('GET_AUDIT_LOG', sql);
+
   try {
-    const [histRes, detailsRes] = await Promise.all([
-      supabase.from('status_history').select('*').order('changed_at', { ascending: false }).limit(120),
-      supabase.from('v_complaint_details').select('complaint_id, description, category_name, hostel_name, student_name'),
-    ]);
-    if (histRes.error) throw histRes.error;
+    let allowedComplaintIds = null;
+    let hostelId = null;
+
+    if (req.user.role === 'Warden') {
+      const hostelRow = await getWardenHostelId(req.user.id);
+      if (!hostelRow?.hostel_id) {
+        return res.json({ auditLog: [], sql, inspectorEvents: [] });
+      }
+      hostelId = hostelRow.hostel_id;
+    }
+
+    let detailsQuery = supabase.from('v_complaint_details')
+      .select('complaint_id, description, category_name, hostel_name, hostel_id, student_name');
+    if (hostelId) {
+      detailsQuery = detailsQuery.eq('hostel_id', hostelId);
+    }
+    const { data: detailsData, error: detErr } = await detailsQuery.limit(5000);
+    if (detErr) throw detErr;
 
     const compMap = {};
-    (detailsRes.data || []).forEach(c => { compMap[c.complaint_id] = c; });
+    (detailsData || []).forEach((c) => { compMap[c.complaint_id] = c; });
+    allowedComplaintIds = (detailsData || []).map((c) => c.complaint_id);
 
-    const logs = (histRes.data || []).map(row => ({
+    let histRows = [];
+    if (hostelId) {
+      if (allowedComplaintIds.length > 0) {
+        histRows = await fetchInBatches(
+          'status_history',
+          '*',
+          'complaint_id',
+          allowedComplaintIds,
+          (q) => q.order('changed_at', { ascending: false }).limit(limit)
+        );
+        histRows.sort((a, b) => new Date(b.changed_at) - new Date(a.changed_at));
+        histRows = histRows.slice(0, limit);
+      }
+    } else {
+      const { data: histData, error: histErr } = await supabase.from('status_history')
+        .select('*').order('changed_at', { ascending: false }).limit(limit);
+      if (histErr) throw histErr;
+      histRows = histData || [];
+    }
+
+    const logs = histRows.map((row) => ({
       ...row,
       description: compMap[row.complaint_id]?.description || '',
       category_name: compMap[row.complaint_id]?.category_name || '',
@@ -965,7 +1213,7 @@ app.get('/api/audit-log', resolveActor, async (req, res) => {
 
     const inspectorEvents = pushInspectorEvents([
       { k: 'sql', t: sql },
-      { k: 'dim', t: `Loaded ${logs.length} immutable status_history audit rows.` },
+      { k: 'dim', t: `Loaded ${logs.length} audit rows (${req.user.role} scope).` },
     ]);
 
     res.json({ auditLog: logs, sql, inspectorEvents });
@@ -975,32 +1223,33 @@ app.get('/api/audit-log', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 13. STAFF QUEUE & HISTORY ROUTES
+// 13. STAFF QUEUE & HISTORY ROUTES (Own Staff, Warden, or Admin only)
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/staff/:staffId/queue', resolveActor, async (req, res) => {
-  const { staffId } = req.params;
-  const sql = `SELECT vcd.* FROM staff_assignment sa JOIN v_complaint_details vcd ON vcd.complaint_id = sa.complaint_id WHERE sa.staff_id = ${staffId} AND sa.unassigned_at IS NULL ORDER BY sa.assigned_at DESC;`;
+app.get('/api/staff/:staffId/queue', requireAuth, async (req, res) => {
+  const targetStaffId = parseInt(req.params.staffId, 10);
+  if (req.user.role === 'Student' || (req.user.role === 'Staff' && req.user.id !== targetStaffId)) {
+    return res.status(403).json({ error: 'Access denied to another staff member’s work queue.' });
+  }
+  const sql = `SELECT vcd.* FROM staff_assignment sa JOIN v_complaint_details vcd ON vcd.complaint_id = sa.complaint_id WHERE sa.staff_id = ${targetStaffId} AND sa.unassigned_at IS NULL ORDER BY sa.assigned_at DESC;`;
   logQuery('STAFF_QUEUE', sql);
   try {
     const { data: assignments } = await supabase.from('staff_assignment')
       .select('assignment_id, assigned_at, complaint_id')
-      .eq('staff_id', staffId)
+      .eq('staff_id', targetStaffId)
       .is('unassigned_at', null)
       .order('assigned_at', { ascending: false });
 
-    if (!assignments || assignments.length === 0) {
-      return res.json({ queue: [], sql });
-    }
+    if (!assignments || assignments.length === 0) return res.json({ queue: [], sql });
 
-    const ids = assignments.map(a => a.complaint_id);
+    const ids = assignments.map((a) => a.complaint_id);
     const { data: complaints, error } = await supabase.from('v_complaint_details')
       .select('*').in('complaint_id', ids).order('created_at', { ascending: false });
     if (error) throw error;
 
-    const enrichedQueue = (complaints || []).map(c => ({
+    const enrichedQueue = (complaints || []).map((c) => ({
       ...c,
-      assigned_staff_id: parseInt(staffId, 10),
-      Assigned_Staff_ID: parseInt(staffId, 10),
+      assigned_staff_id: targetStaffId,
+      Assigned_Staff_ID: targetStaffId,
     }));
 
     res.json({ queue: enrichedQueue, sql });
@@ -1009,14 +1258,17 @@ app.get('/api/staff/:staffId/queue', resolveActor, async (req, res) => {
   }
 });
 
-app.get('/api/staff/:staffId/history', resolveActor, async (req, res) => {
-  const { staffId } = req.params;
-  const sql = `SELECT vcd.* FROM v_complaint_details vcd JOIN staff_assignment sa ON sa.complaint_id = vcd.complaint_id WHERE sa.staff_id = ${staffId} AND vcd.status = 'Resolved' ORDER BY vcd.updated_at DESC;`;
+app.get('/api/staff/:staffId/history', requireAuth, async (req, res) => {
+  const targetStaffId = parseInt(req.params.staffId, 10);
+  if (req.user.role === 'Student' || (req.user.role === 'Staff' && req.user.id !== targetStaffId)) {
+    return res.status(403).json({ error: 'Access denied to another staff member’s history.' });
+  }
+  const sql = `SELECT vcd.* FROM v_complaint_details vcd JOIN staff_assignment sa ON sa.complaint_id = vcd.complaint_id WHERE sa.staff_id = ${targetStaffId} AND vcd.status = 'Resolved' ORDER BY vcd.updated_at DESC;`;
   logQuery('STAFF_HISTORY', sql);
   try {
     const { data: assignments } = await supabase.from('staff_assignment')
-      .select('complaint_id').eq('staff_id', staffId);
-    const ids = (assignments || []).map(a => a.complaint_id);
+      .select('complaint_id').eq('staff_id', targetStaffId);
+    const ids = (assignments || []).map((a) => a.complaint_id);
     if (ids.length === 0) return res.json({ history: [], sql });
 
     const { data, error } = await supabase.from('v_complaint_details')
@@ -1029,15 +1281,21 @@ app.get('/api/staff/:staffId/history', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 14. WARDEN ROUTES
+// 14. WARDEN ROUTES (Strictly own Hostel Warden or Admin)
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/warden/:hostelId/complaints', resolveActor, async (req, res) => {
-  const { hostelId } = req.params;
+app.get('/api/warden/:hostelId/complaints', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
+  const hostelId = parseInt(req.params.hostelId, 10);
+  if (req.user.role === 'Warden') {
+    const hostelRow = await getWardenHostelId(req.user.id);
+    if (!hostelRow || hostelRow.hostel_id !== hostelId) {
+      return res.status(403).json({ error: 'Access denied to another hostel.' });
+    }
+  }
   const sql = `SELECT * FROM v_complaint_details WHERE hostel_id = ${hostelId} ORDER BY created_at DESC;`;
   logQuery('WARDEN_HOSTEL_COMPLAINTS', sql);
   try {
     const { data, error } = await supabase.from('v_complaint_details')
-      .select('*').eq('hostel_id', hostelId).order('created_at', { ascending: false });
+      .select('*').eq('hostel_id', hostelId).order('created_at', { ascending: false }).limit(500);
     if (error) throw error;
     res.json({ complaints: data || [], sql });
   } catch (err) {
@@ -1045,13 +1303,19 @@ app.get('/api/warden/:hostelId/complaints', resolveActor, async (req, res) => {
   }
 });
 
-app.get('/api/warden/:hostelId/escalations', resolveActor, async (req, res) => {
-  const { hostelId } = req.params;
+app.get('/api/warden/:hostelId/escalations', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
+  const hostelId = parseInt(req.params.hostelId, 10);
+  if (req.user.role === 'Warden') {
+    const hostelRow = await getWardenHostelId(req.user.id);
+    if (!hostelRow || hostelRow.hostel_id !== hostelId) {
+      return res.status(403).json({ error: 'Access denied to another hostel.' });
+    }
+  }
   const sql = `SELECT * FROM v_complaint_details WHERE hostel_id = ${hostelId} AND status = 'Escalated' ORDER BY created_at ASC;`;
   logQuery('WARDEN_ESCALATIONS', sql);
   try {
     const { data, error } = await supabase.from('v_complaint_details')
-      .select('*').eq('hostel_id', hostelId).eq('status', 'Escalated').order('created_at', { ascending: true });
+      .select('*').eq('hostel_id', hostelId).eq('status', 'Escalated').order('created_at', { ascending: true }).limit(500);
     if (error) throw error;
     res.json({ escalations: data || [], sql });
   } catch (err) {
@@ -1060,22 +1324,35 @@ app.get('/api/warden/:hostelId/escalations', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 15. INSIGHTS & HOTSPOT DETECTION (Signature Feature #1!)
+// 15. INSIGHTS & HOTSPOT DETECTION (Strictly Warden [own hostel] & Admin)
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/insights', resolveActor, async (req, res) => {
+app.get('/api/insights', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
   const hotspotSql = `SELECT h.hostel_name, cat.category_name, COUNT(*) AS complaint_count FROM complaint c JOIN student s ON s.student_id = c.student_id JOIN hostel h ON h.hostel_id = s.hostel_id JOIN category cat ON cat.category_id = c.category_id WHERE c.created_at >= now() - INTERVAL '14 days' GROUP BY h.hostel_name, cat.category_name HAVING COUNT(*) >= 3 ORDER BY complaint_count DESC;`;
   logQuery('GET_INSIGHTS_AND_HOTSPOTS', hotspotSql);
 
   try {
+    let scopedHostelId = null;
+    if (req.user.role === 'Warden') {
+      const hostelRow = await getWardenHostelId(req.user.id);
+      scopedHostelId = hostelRow?.hostel_id || -1;
+    }
+
+    let compQuery = supabase.from('v_complaint_details')
+      .select('complaint_id, hostel_id, hostel_name, category_id, category_name, status, sla_days, created_at, updated_at');
+    if (scopedHostelId !== null) {
+      compQuery = compQuery.eq('hostel_id', scopedHostelId);
+    }
+
     const [compRes, fbRes, workloadRes, catRes] = await Promise.all([
-      supabase.from('v_complaint_details').select('*'),
-      supabase.from('feedback').select('*'),
+      compQuery.limit(5000),
+      supabase.from('feedback').select('complaint_id, rating').limit(5000),
       supabase.from('v_staff_workload').select('*').order('active_assignments', { ascending: true }),
       supabase.from('category').select('*').order('category_id'),
     ]);
 
     const rows = compRes.data || [];
-    const feedbacks = fbRes.data || [];
+    const compIdSet = new Set(rows.map((r) => r.complaint_id));
+    const feedbacks = (fbRes.data || []).filter((f) => scopedHostelId === null || compIdSet.has(f.complaint_id));
     const workloads = workloadRes.data || [];
     const categories = catRes.data || [];
 
@@ -1083,7 +1360,7 @@ app.get('/api/insights', resolveActor, async (req, res) => {
     const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000;
 
     const clusterMap = {};
-    rows.forEach(c => {
+    rows.forEach((c) => {
       const key = `${c.hostel_name}::${c.category_name}`;
       if (!clusterMap[key]) {
         clusterMap[key] = {
@@ -1104,15 +1381,15 @@ app.get('/api/insights', resolveActor, async (req, res) => {
     });
 
     const hotspots = Object.values(clusterMap)
-      .filter(cl => cl.total >= 2)
+      .filter((cl) => cl.total >= 2)
       .sort((a, b) => b.total - a.total)
-      .map(cl => ({
+      .map((cl) => ({
         ...cl,
         severity: cl.total >= 3 ? 'Systemic Hotspot' : 'Watch Cluster',
       }));
 
-    const resolved = rows.filter(r => r.status === 'Resolved');
-    const resolvedWithinSla = resolved.filter(r => {
+    const resolved = rows.filter((r) => r.status === 'Resolved');
+    const resolvedWithinSla = resolved.filter((r) => {
       const dur = new Date(r.updated_at).getTime() - new Date(r.created_at).getTime();
       return dur <= (r.sla_days || 2) * 86400000;
     });
@@ -1125,15 +1402,16 @@ app.get('/api/insights', resolveActor, async (req, res) => {
 
     const inspectorEvents = pushInspectorEvents([
       { k: 'sql', t: hotspotSql },
-      { k: 'ok', t: `Hotspot detection flagged ${hotspots.filter(h => h.total >= 3).length} systemic clusters (>= 3 complaints).` },
+      { k: 'ok', t: `Hotspot detection flagged ${hotspots.filter((h) => h.total >= 3).length} systemic clusters (${req.user.role} scope).` },
     ]);
 
     res.json({
       hotspots,
+      scopedHostelId,
       metrics: {
         totalComplaints: rows.length,
-        openComplaints: rows.filter(r => r.status !== 'Resolved').length,
-        escalatedComplaints: rows.filter(r => r.status === 'Escalated').length,
+        openComplaints: rows.filter((r) => r.status !== 'Resolved').length,
+        escalatedComplaints: rows.filter((r) => r.status === 'Escalated').length,
         resolvedComplaints: resolved.length,
         slaCompliancePct: resolved.length > 0 ? Math.round((resolvedWithinSla.length / resolved.length) * 100) : 100,
         avgResolutionHours: avgResHours,
@@ -1151,20 +1429,19 @@ app.get('/api/insights', resolveActor, async (req, res) => {
   }
 });
 
-// Backwards-compatible analytics routes
-app.get('/api/analytics/dashboard-stats', resolveActor, async (req, res) => {
+app.get('/api/analytics/dashboard-stats', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
   const statsSql = `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status = 'Open') AS open_count, COUNT(*) FILTER (WHERE status = 'Assigned') AS assigned_count, COUNT(*) FILTER (WHERE status = 'In-Progress') AS in_progress, COUNT(*) FILTER (WHERE status = 'Resolved') AS resolved, COUNT(*) FILTER (WHERE status = 'Escalated') AS escalated FROM complaint;`;
   logQuery('DASHBOARD_STATS', statsSql);
   try {
-    const { data: allComplaints } = await supabase.from('complaint').select('status');
+    const { data: allComplaints } = await supabase.from('complaint').select('status').limit(5000);
     const list = allComplaints || [];
     const stats = {
       total: list.length,
-      open: list.filter(c => c.status === 'Open').length,
-      assigned: list.filter(c => c.status === 'Assigned').length,
-      inProgress: list.filter(c => c.status === 'In-Progress' || c.status === 'In Progress').length,
-      resolved: list.filter(c => c.status === 'Resolved').length,
-      escalated: list.filter(c => c.status === 'Escalated').length,
+      open: list.filter((c) => c.status === 'Open').length,
+      assigned: list.filter((c) => c.status === 'Assigned').length,
+      inProgress: list.filter((c) => c.status === 'In-Progress').length,
+      resolved: list.filter((c) => c.status === 'Resolved').length,
+      escalated: list.filter((c) => c.status === 'Escalated').length,
     };
     res.json({ stats, sql: statsSql });
   } catch (err) {
@@ -1172,83 +1449,7 @@ app.get('/api/analytics/dashboard-stats', resolveActor, async (req, res) => {
   }
 });
 
-app.get('/api/analytics/by-category', resolveActor, async (req, res) => {
-  const sql = `SELECT cat.category_name, COUNT(*) AS complaint_count FROM complaint c JOIN category cat ON c.category_id = cat.category_id GROUP BY cat.category_name ORDER BY complaint_count DESC;`;
-  try {
-    const { data, error } = await supabase.from('complaint').select('category:category_id(category_name)');
-    if (error) throw error;
-    const counts = {};
-    (data || []).forEach(r => {
-      const name = r.category?.category_name || 'Unknown';
-      counts[name] = (counts[name] || 0) + 1;
-    });
-    const result = Object.entries(counts).map(([category_name, complaint_count]) => ({ category_name, complaint_count }));
-    res.json({ byCategory: result, sql });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/analytics/by-status', resolveActor, async (req, res) => {
-  const sql = `SELECT status, COUNT(*) AS count FROM complaint GROUP BY status ORDER BY count DESC;`;
-  try {
-    const { data, error } = await supabase.from('complaint').select('status');
-    if (error) throw error;
-    const counts = {};
-    (data || []).forEach(r => { counts[r.status] = (counts[r.status] || 0) + 1; });
-    const result = Object.entries(counts).map(([status, count]) => ({ status, count }));
-    res.json({ byStatus: result, sql });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/analytics/monthly-trend', resolveActor, async (req, res) => {
-  const sql = `SELECT TO_CHAR(created_at, 'YYYY-MM') AS month, COUNT(*) AS count FROM complaint GROUP BY month ORDER BY month DESC LIMIT 12;`;
-  try {
-    const { data, error } = await supabase.from('complaint').select('created_at');
-    if (error) throw error;
-    const counts = {};
-    (data || []).forEach(r => {
-      const month = r.created_at?.slice(0, 7);
-      if (month) counts[month] = (counts[month] || 0) + 1;
-    });
-    const result = Object.entries(counts).map(([month, count]) => ({ month, count }));
-    res.json({ monthlyTrend: result, sql });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/analytics/sla-compliance', resolveActor, async (req, res) => {
-  const sql = `SELECT cat.category_name, cat.sla_days, COUNT(*) FILTER (WHERE c.status = 'Resolved') AS resolved_count, COUNT(*) AS total_count FROM complaint c JOIN category cat ON cat.category_id = c.category_id GROUP BY cat.category_name, cat.sla_days;`;
-  try {
-    const [{ data: complaints }, { data: cats }] = await Promise.all([
-      supabase.from('complaint').select('status, created_at, updated_at, category:category_id(category_name, sla_days)'),
-      supabase.from('category').select('category_id, category_name, sla_days'),
-    ]);
-    const result = (cats || []).map(cat => {
-      const catComplaints = (complaints || []).filter(c => c.category?.category_name === cat.category_name);
-      const resolved = catComplaints.filter(c => c.status === 'Resolved');
-      const withinSla = resolved.filter(c => {
-        if (!c.updated_at || !c.created_at) return false;
-        return (new Date(c.updated_at) - new Date(c.created_at)) <= cat.sla_days * 86400000;
-      });
-      return {
-        category_name: cat.category_name,
-        sla_days: cat.sla_days,
-        total_count: catComplaints.length,
-        resolved_count: resolved.length,
-        compliance_pct: resolved.length > 0 ? Math.round((withinSla.length / resolved.length) * 10000) / 100 : null,
-      };
-    });
-    res.json({ slaCompliance: result, sql });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/analytics/staff-workload', resolveActor, async (req, res) => {
+app.get('/api/analytics/staff-workload', requireAuth, requireRoles('Warden', 'Admin'), async (req, res) => {
   const workloadSql = `SELECT * FROM v_staff_workload ORDER BY active_assignments DESC;`;
   logQuery('STAFF_WORKLOAD_VIEW', workloadSql);
   try {
@@ -1261,9 +1462,9 @@ app.get('/api/analytics/staff-workload', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 16. DEMO: ADVANCE 1 DAY & ESCALATE OVERDUE (Page 4 & 5 of Competition Plan!)
+// 16. ADMIN ONLY: ADVANCE 1 DAY & ESCALATE OVERDUE
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/demo/advance-day', resolveActor, async (req, res) => {
+app.post('/api/demo/advance-day', requireAuth, requireRoles('Admin'), async (req, res) => {
   demoDayOffset += 1;
   const dayLabel = `Day +${demoDayOffset}`;
   const advanceSql = `UPDATE complaint SET created_at = created_at - INTERVAL '1 day' WHERE status IN ('Open', 'Assigned', 'In-Progress');`;
@@ -1273,14 +1474,21 @@ app.post('/api/demo/advance-day', resolveActor, async (req, res) => {
   try {
     const { data: activeRows, error: fetchErr } = await supabase.from('v_complaint_details')
       .select('complaint_id, status, created_at, sla_days')
-      .in('status', ['Open', 'Assigned', 'In-Progress']);
+      .in('status', ['Open', 'Assigned', 'In-Progress'])
+      .limit(500);
     if (fetchErr) throw fetchErr;
 
-    for (const row of activeRows || []) {
-      const shiftedCreated = new Date(new Date(row.created_at).getTime() - 86400000).toISOString();
-      await supabase.from('complaint')
-        .update({ created_at: shiftedCreated })
-        .eq('complaint_id', row.complaint_id);
+    // Batch concurrent updates cleanly in chunks of 25
+    const batches = chunkArray(activeRows || [], 25);
+    for (const batch of batches) {
+      await Promise.all(
+        batch.map((row) => {
+          const shiftedCreated = new Date(new Date(row.created_at).getTime() - 86400000).toISOString();
+          return supabase.from('complaint')
+            .update({ created_at: shiftedCreated })
+            .eq('complaint_id', row.complaint_id);
+        })
+      );
     }
 
     const { data: rpcCount, error: rpcErr } = await supabase.rpc('escalate_overdue_complaints');
@@ -1339,7 +1547,7 @@ app.post('/api/demo/advance-day', resolveActor, async (req, res) => {
     const inspectorEvents = pushInspectorEvents(events);
     res.json({
       escalatedCount,
-      escalatedIds: (recentEsc || []).map(e => e.complaint_id),
+      escalatedIds: (recentEsc || []).map((e) => e.complaint_id),
       demoDayOffset,
       sql: `${advanceSql}\n${rpcSql}`,
       inspectorEvents,
@@ -1350,8 +1558,7 @@ app.post('/api/demo/advance-day', resolveActor, async (req, res) => {
   }
 });
 
-// Manual SLA Escalation trigger alias
-app.post('/api/analytics/escalate-overdue', resolveActor, async (req, res) => {
+app.post('/api/analytics/escalate-overdue', requireAuth, requireRoles('Admin'), async (req, res) => {
   const rpcSql = `SELECT escalate_overdue_complaints();`;
   logQuery('EXECUTE_SLA_ESCALATION_RPC', rpcSql);
   try {
@@ -1369,9 +1576,9 @@ app.post('/api/analytics/escalate-overdue', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 17. DATABASE INSPECTOR & QUERY PLAN (EXPLAIN + CREATE/DROP INDEX DEMO)
+// 17. DATABASE INSPECTOR & QUERY PLAN (Strictly Admin for global controls)
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/inspector', resolveActor, (req, res) => {
+app.get('/api/inspector', requireAuth, requireRoles('Admin'), (req, res) => {
   res.json({
     logs: INSPECTOR_LOG,
     demoDayOffset,
@@ -1379,12 +1586,12 @@ app.get('/api/inspector', resolveActor, (req, res) => {
   });
 });
 
-app.post('/api/inspector/clear', resolveActor, (req, res) => {
+app.post('/api/inspector/clear', requireAuth, requireRoles('Admin'), (req, res) => {
   INSPECTOR_LOG.length = 0;
   res.json({ message: 'Inspector log cleared', logs: [] });
 });
 
-app.post('/api/inspector/explain', resolveActor, async (req, res) => {
+app.post('/api/inspector/explain', requireAuth, requireRoles('Admin'), async (req, res) => {
   const { createIndex } = req.body || {};
   if (typeof createIndex === 'boolean') {
     simulatedIndexActive = createIndex;
@@ -1427,12 +1634,12 @@ app.post('/api/inspector/explain', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 18. FEEDBACK & AUTO-REOPEN (Signature Feature #2: 1-2 Stars reopens case!)
+// 18. FEEDBACK & AUTO-REOPEN (Strictly owning Student on Resolved complaint)
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/feedback', resolveActor, async (req, res) => {
+app.post('/api/feedback', requireAuth, requireRoles('Student', 'Admin'), async (req, res) => {
   const complaintId = parseInt(req.body.complaintId, 10);
   const rating = parseInt(req.body.rating, 10);
-  const comments = req.body.comments ? String(req.body.comments).trim() : '';
+  const comments = req.body.comments ? String(req.body.comments).trim().slice(0, 300) : '';
 
   if (isNaN(complaintId) || isNaN(rating) || rating < 1 || rating > 5) {
     const inspectorEvents = pushInspectorEvents([
@@ -1442,14 +1649,21 @@ app.post('/api/feedback', resolveActor, async (req, res) => {
   }
 
   try {
-    const { data: comp } = await supabase.from('complaint')
-      .select('complaint_id, student_id, status')
+    const { data: comp } = await supabase.from('v_complaint_details')
+      .select('complaint_id, student_id, status, hostel_id, category_name')
       .eq('complaint_id', complaintId)
       .maybeSingle();
 
     if (!comp) return res.status(404).json({ error: 'Complaint not found.' });
 
-    const studentId = req.actor.role === 'Student' ? req.actor.id : comp.student_id;
+    if (req.user.role === 'Student' && comp.student_id !== req.user.id) {
+      return res.status(403).json({ error: 'You can only rate your own complaints.' });
+    }
+    if (comp.status !== 'Resolved') {
+      return res.status(400).json({ error: 'Feedback can only be submitted once a complaint is Resolved.' });
+    }
+
+    const studentId = req.user.role === 'Student' ? req.user.id : comp.student_id;
 
     const fbSql = `INSERT INTO feedback (complaint_id, student_id, rating, comments, submitted_at) VALUES (${complaintId}, ${studentId}, ${rating}, '${comments.replace(/'/g, "''")}', now()) ON CONFLICT (complaint_id) DO UPDATE SET rating = EXCLUDED.rating, comments = EXCLUDED.comments, submitted_at = now();`;
     logQuery('SUBMIT_FEEDBACK', fbSql);
@@ -1469,7 +1683,7 @@ app.post('/api/feedback', resolveActor, async (req, res) => {
     ];
 
     let reopened = false;
-    if (rating <= 2 && comp.status === 'Resolved') {
+    if (rating <= 2) {
       reopened = true;
       const reopenSql = `UPDATE complaint SET status = 'Open', updated_at = now() WHERE complaint_id = ${complaintId};`;
       await supabase.from('complaint')
@@ -1503,6 +1717,20 @@ app.post('/api/feedback', resolveActor, async (req, res) => {
         });
       }
 
+      // Notify assigned technician and warden about reopen
+      const [{ data: activeAssign }, { data: hostelRow }] = await Promise.all([
+        supabase.from('staff_assignment').select('staff_id').eq('complaint_id', complaintId).is('unassigned_at', null).maybeSingle(),
+        supabase.from('hostel').select('warden_id').eq('hostel_id', comp.hostel_id).maybeSingle(),
+      ]);
+      const notifyIds = [activeAssign?.staff_id, hostelRow?.warden_id].filter(Boolean);
+      if (notifyIds.length > 0) {
+        const { data: staffEmails } = await supabase.from('staff').select('email').in('staff_id', notifyIds);
+        await createNotifications((staffEmails || []).map((s) => ({
+          user_email: s.email,
+          message: `Ticket #${complaintId} (${comp.category_name}) was reopened by student (${rating}★ feedback).`,
+        })));
+      }
+
       events.push({ k: 'trig', t: `AFTER INSERT trg_feedback_reopen (rating=${rating} <= 2) → ${reopenSql}` });
       events.push({ k: 'evt', t: `Complaint #${complaintId} reopened (Resolved → Open) & logged in status_history.` });
     } else {
@@ -1519,7 +1747,7 @@ app.post('/api/feedback', resolveActor, async (req, res) => {
         old_status: comp.status,
         new_status: comp.status,
         status: comp.status,
-        changed_by: req.actor?.name || 'Student',
+        changed_by: req.user.name || 'Student',
         note: `Satisfaction rating: ${rating}/5★${comments ? ` — "${comments}"` : ''}`,
       });
     }
@@ -1540,10 +1768,10 @@ app.post('/api/feedback', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 19. STUDENT SUMMARY & NOTIFICATIONS
+// 19. STUDENT SUMMARY & REAL NOTIFICATIONS
 // ─────────────────────────────────────────────────────────────────────────
-app.get('/api/student/summary', resolveActor, async (req, res) => {
-  const { id } = req.actor;
+app.get('/api/student/summary', requireAuth, requireRoles('Student'), async (req, res) => {
+  const { id } = req.user;
   const sql = `SELECT * FROM v_student_summary WHERE student_id = ${id};`;
   try {
     const { data, error } = await supabase.from('v_student_summary').select('*').eq('student_id', id).maybeSingle();
@@ -1554,20 +1782,23 @@ app.get('/api/student/summary', resolveActor, async (req, res) => {
   }
 });
 
-app.get('/api/notifications', resolveActor, async (req, res) => {
-  const { email } = req.actor;
-  const sql = `SELECT * FROM notification WHERE user_email = '${email}' AND is_read = false ORDER BY created_at DESC;`;
+app.get('/api/notifications', requireAuth, async (req, res) => {
+  const { email } = req.user;
+  const sql = `SELECT * FROM notification WHERE user_email = '${email}' ORDER BY created_at DESC LIMIT 25;`;
   try {
     const { data } = await supabase.from('notification')
-      .select('*').eq('user_email', email).eq('is_read', false).order('created_at', { ascending: false });
+      .select('*')
+      .eq('user_email', email)
+      .order('created_at', { ascending: false })
+      .limit(25);
     res.json({ notifications: data || [], sql });
   } catch {
     res.json({ notifications: [], sql });
   }
 });
 
-app.patch('/api/notifications/read', resolveActor, async (req, res) => {
-  const { email } = req.actor;
+app.patch('/api/notifications/read', requireAuth, async (req, res) => {
+  const { email } = req.user;
   const sql = `UPDATE notification SET is_read = true WHERE user_email = '${email}' AND is_read = false;`;
   try {
     await supabase.from('notification').update({ is_read: true }).eq('user_email', email).eq('is_read', false);
@@ -1578,9 +1809,9 @@ app.patch('/api/notifications/read', resolveActor, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 20. RESET DEMO STATE (Restores crisp competition demo complaints in 1 click)
+// 20. ADMIN ONLY: RESET DEMO SEED STATE
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/demo/reset', resolveActor, async (req, res) => {
+app.post('/api/demo/reset', requireAuth, requireRoles('Admin'), async (req, res) => {
   try {
     demoDayOffset = 0;
     const hAgo = (hours) => new Date(Date.now() - hours * 3600000).toISOString();

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from './AuthContext';
-import { apiRequest, getWorkspaceRole, setWorkspaceRole } from '../lib/api';
+import { apiRequest } from '../lib/api';
 import {
   getComplaints,
   fileComplaint,
@@ -10,6 +10,8 @@ import {
   resetDemoState,
   submitFeedbackRating,
   updateCategorySla as apiUpdateSla,
+  getNotifications,
+  markNotificationsRead,
 } from '../lib/db';
 import { useDbInspector } from './DbInspectorContext';
 
@@ -20,16 +22,19 @@ export function ComplaintProvider({ children }) {
   const { setDemoDayOffset } = useDbInspector();
 
   const [complaints, setComplaints] = useState([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [categories, setCategories] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [hostels, setHostels] = useState([]);
   const [staffMembers, setStaffMembers] = useState([]);
-  const [workspaceRole, setWsRoleState] = useState(() => getWorkspaceRole() || 'Student');
+  const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   const fetchSeqRef = useRef(0);
-  const lastAuthSessionRef = useRef(null);
+  const tokenRef = useRef(null);
+  tokenRef.current = session?.token || null;
 
   const fetchLookups = useCallback(async () => {
     try {
@@ -37,59 +42,104 @@ export function ComplaintProvider({ children }) {
       if (data.categories) setCategories(data.categories);
       if (data.departments) setDepartments(data.departments);
       if (data.hostels) setHostels(data.hostels);
-      if (data.staffMembers) setStaffMembers(data.staffMembers);
+      if (Array.isArray(data.staffMembers)) setStaffMembers(data.staffMembers);
       if (typeof data.demoDayOffset === 'number') setDemoDayOffset(data.demoDayOffset);
     } catch (e) {
       console.error('fetchLookups error:', e.message);
     }
   }, [setDemoDayOffset]);
 
-  const refreshComplaints = useCallback(async (roleOverride = null, silent = false) => {
-    const activeRole = roleOverride || workspaceRole || 'Student';
+  const fetchNotifications = useCallback(async () => {
+    if (!tokenRef.current) {
+      setNotifications([]);
+      return;
+    }
+    try {
+      const list = await getNotifications();
+      setNotifications(list);
+    } catch {
+      // ignore transient poll failures
+    }
+  }, []);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!tokenRef.current) return;
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    try {
+      await markNotificationsRead();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshComplaints = useCallback(async ({ silent = false, limit = 150, offset = 0, append = false } = {}) => {
+    if (!tokenRef.current) {
+      setComplaints([]);
+      setTotalCount(0);
+      setHasMore(false);
+      return [];
+    }
+
     const seq = ++fetchSeqRef.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(null);
     try {
-      const res = await getComplaints(activeRole, silent);
+      const res = await getComplaints({ limit, offset, silent });
       if (seq !== fetchSeqRef.current) return res.complaints || [];
-      setComplaints(res.complaints || []);
+      setComplaints((prev) => (append ? [...prev, ...(res.complaints || [])] : (res.complaints || [])));
+      setTotalCount(res.totalCount ?? (res.complaints || []).length);
+      setHasMore(Boolean(res.hasMore));
       if (typeof res.demoDayOffset === 'number') setDemoDayOffset(res.demoDayOffset);
       return res.complaints || [];
     } catch (e) {
-      if (seq === fetchSeqRef.current) setError(e.message);
+      if (seq === fetchSeqRef.current && !silent) setError(e.message);
       return [];
     } finally {
-      if (seq === fetchSeqRef.current) setLoading(false);
+      if (seq === fetchSeqRef.current && !silent) setLoading(false);
     }
-  }, [workspaceRole, setDemoDayOffset]);
+  }, [setDemoDayOffset]);
 
-  const switchWorkspaceRole = useCallback(async (nextRole) => {
-    setWsRoleState(nextRole);
-    setWorkspaceRole(nextRole);
-    return refreshComplaints(nextRole, false);
-  }, [refreshComplaints]);
+  const loadMoreComplaints = useCallback(async () => {
+    if (!hasMore || loading) return;
+    await refreshComplaints({ silent: true, limit: 150, offset: complaints.length, append: true });
+  }, [hasMore, loading, complaints.length, refreshComplaints]);
 
+  // Initial public lookups + re-fetch authenticated staff lookups when session changes
   useEffect(() => {
     fetchLookups();
-  }, [fetchLookups]);
-
-  // Single unified effect to sync authRole changes cleanly without racing with stale role state
-  useEffect(() => {
-    const tokenKey = session?.token || null;
-    if (tokenKey && tokenKey !== lastAuthSessionRef.current && authRole) {
-      lastAuthSessionRef.current = tokenKey;
-      setWsRoleState(authRole);
-      setWorkspaceRole(authRole);
-      refreshComplaints(authRole, false);
-    } else if (!tokenKey && lastAuthSessionRef.current !== null) {
-      lastAuthSessionRef.current = null;
-      const fallbackRole = getWorkspaceRole() || 'Student';
-      setWsRoleState(fallbackRole);
-      refreshComplaints(fallbackRole, false);
-    } else if (!tokenKey && lastAuthSessionRef.current === null && complaints.length === 0) {
-      refreshComplaints(workspaceRole, false);
+    if (session?.token) {
+      refreshComplaints({ silent: false });
+      fetchNotifications();
+    } else {
+      fetchSeqRef.current += 1;
+      setComplaints([]);
+      setTotalCount(0);
+      setHasMore(false);
+      setNotifications([]);
+      setLoading(false);
     }
-  }, [session, authRole]);
+  }, [session?.token, authRole, fetchLookups, refreshComplaints, fetchNotifications]);
+
+  // Multi-device real-time sync: poll silently every 20s + on window focus when signed in
+  useEffect(() => {
+    if (!session?.token) return undefined;
+
+    const syncNow = () => {
+      if (document.visibilityState === 'visible') {
+        refreshComplaints({ silent: true });
+        fetchNotifications();
+      }
+    };
+
+    const timer = setInterval(syncNow, 20000);
+    window.addEventListener('focus', syncNow);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', syncNow);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
+  }, [session?.token, refreshComplaints, fetchNotifications]);
 
   const addComplaint = useCallback(async ({ categoryId, description, studentId }) => {
     setError(null);
@@ -98,72 +148,74 @@ export function ComplaintProvider({ children }) {
       categoryId,
       studentId: studentId || profile?.student_id || 1,
     });
-    await refreshComplaints(workspaceRole, true);
+    await Promise.all([refreshComplaints({ silent: true }), fetchNotifications()]);
     return result.complaint;
-  }, [profile, workspaceRole, refreshComplaints]);
+  }, [profile, refreshComplaints, fetchNotifications]);
 
   const updateStatus = useCallback(async (complaintId, newStatus, remarks = '') => {
     try {
       await updateComplaintStatus(complaintId, newStatus, remarks);
-      await refreshComplaints(workspaceRole, true);
+      await Promise.all([refreshComplaints({ silent: true }), fetchNotifications()]);
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err.message };
     }
-  }, [workspaceRole, refreshComplaints]);
+  }, [refreshComplaints, fetchNotifications]);
 
   const assignStaffToTicket = useCallback(async (complaintId, staffId = null, mode = 'least-busy') => {
     const res = await assignStaff(complaintId, staffId, mode);
-    await refreshComplaints(workspaceRole, true);
-    await fetchLookups();
+    await Promise.all([refreshComplaints({ silent: true }), fetchLookups(), fetchNotifications()]);
     return res;
-  }, [workspaceRole, refreshComplaints, fetchLookups]);
+  }, [refreshComplaints, fetchLookups, fetchNotifications]);
 
   const advanceDemoDay = useCallback(async () => {
     const res = await advanceDay();
     if (typeof res.demoDayOffset === 'number') setDemoDayOffset(res.demoDayOffset);
-    await refreshComplaints(workspaceRole, true);
+    await refreshComplaints({ silent: true });
     return res;
-  }, [workspaceRole, refreshComplaints, setDemoDayOffset]);
+  }, [refreshComplaints, setDemoDayOffset]);
 
   const resetDemoData = useCallback(async () => {
     const res = await resetDemoState();
     setDemoDayOffset(0);
-    await refreshComplaints(workspaceRole, true);
-    await fetchLookups();
+    await Promise.all([refreshComplaints({ silent: true }), fetchLookups()]);
     return res;
-  }, [workspaceRole, refreshComplaints, fetchLookups, setDemoDayOffset]);
+  }, [refreshComplaints, fetchLookups, setDemoDayOffset]);
 
   const submitFeedback = useCallback(async (complaintId, rating, comments) => {
     const res = await submitFeedbackRating(complaintId, rating, comments);
-    await refreshComplaints(workspaceRole, true);
+    await Promise.all([refreshComplaints({ silent: true }), fetchNotifications()]);
     return res;
-  }, [workspaceRole, refreshComplaints]);
+  }, [refreshComplaints, fetchNotifications]);
 
   const updateCategorySla = useCallback(async (categoryId, newDays) => {
     const res = await apiUpdateSla(categoryId, newDays);
-    setCategories(prev => prev.map(c =>
-      c.category_id === categoryId ? { ...c, sla_days: parseInt(newDays, 10) || c.sla_days } : c
-    ));
+    setCategories((prev) =>
+      prev.map((c) =>
+        c.category_id === categoryId ? { ...c, sla_days: parseInt(newDays, 10) || c.sla_days } : c
+      )
+    );
     return res;
   }, []);
 
-  const toggleStaffAvailability = useCallback((staffId) => {
-    setStaffMembers(prev => prev.map(s =>
-      s.staff_id === staffId ? { ...s, is_available: !s.is_available, isAvailable: !s.isAvailable } : s
-    ));
-  }, []);
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   return (
     <ComplaintContext.Provider
       value={{
         complaints,
+        totalCount,
+        hasMore,
+        loadMoreComplaints,
         categories,
         departments,
         hostels,
         staffMembers,
-        workspaceRole,
-        switchWorkspaceRole,
+        notifications,
+        unreadCount,
+        fetchNotifications,
+        markAllNotificationsRead,
+        workspaceRole: authRole || null,
         addComplaint,
         updateStatus,
         assignStaffToTicket,
@@ -171,7 +223,6 @@ export function ComplaintProvider({ children }) {
         resetDemoData,
         submitFeedback,
         updateCategorySla,
-        toggleStaffAvailability,
         loading,
         error,
         refreshComplaints,
@@ -184,7 +235,7 @@ export function ComplaintProvider({ children }) {
 }
 
 export function useComplaints() {
-  const context = useContext(ComplaintContext);
-  if (!context) throw new Error('useComplaints must be used within a ComplaintProvider');
-  return context;
+  const ctx = useContext(ComplaintContext);
+  if (!ctx) throw new Error('useComplaints must be used within ComplaintProvider');
+  return ctx;
 }

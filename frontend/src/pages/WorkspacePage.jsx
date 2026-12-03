@@ -4,27 +4,36 @@ import { useComplaints } from '../context/ComplaintContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useDbInspector } from '../context/DbInspectorContext';
+import { studentSignIn, staffSignIn } from '../lib/auth';
 
 const STATUSES = ['Open', 'Assigned', 'In-Progress', 'Resolved', 'Escalated'];
 const LIFECYCLE_STEPS = ['Open', 'Assigned', 'In-Progress', 'Resolved'];
 const STATUS_PRIORITY = { Escalated: 0, Open: 1, Assigned: 2, 'In-Progress': 3, Resolved: 4 };
+
+const DEMO_SIGNIN_OPTIONS = [
+  { kind: 'student', label: 'Student · Raksham Dessai', email: 'raksham.dessai@campus.edu', pass: 'password123' },
+  { kind: 'staff', label: 'Technician · Anil Pai', email: 'anil.pai@campus.edu', pass: 'admin123' },
+  { kind: 'staff', label: 'Warden · Sunita Borkar', email: 'sunita.borkar@campus.edu', pass: 'admin123' },
+  { kind: 'staff', label: 'Admin · Rajesh Gawas', email: 'rajesh.gawas@campus.edu', pass: 'admin123' },
+];
 
 export default function WorkspacePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const {
     complaints,
+    totalCount,
+    hasMore,
+    loadMoreComplaints,
     categories,
     staffMembers,
-    workspaceRole,
-    switchWorkspaceRole,
     addComplaint,
     updateStatus,
     assignStaffToTicket,
     submitFeedback,
     loading,
   } = useComplaints();
-  const { session, profile, role: authRole } = useAuth();
+  const { session, profile, role: authRole, loading: authLoading, loginUser } = useAuth();
   const { setInspectorOpen, setInspectorTab } = useDbInspector();
   const { toast } = useToast();
 
@@ -44,8 +53,8 @@ export default function WorkspacePage() {
   const [rating, setRating] = useState(5);
   const [fbComment, setFbComment] = useState('');
   const [submittingFb, setSubmittingFb] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
 
-  // Sync URL params (?new=1, ?tab=plan, ?openInspector=1, ?prefer=...)
   useEffect(() => {
     const tabParam = searchParams.get('tab');
     const openInsp = searchParams.get('openInspector') === '1';
@@ -62,14 +71,12 @@ export default function WorkspacePage() {
     }
   }, [searchParams, setInspectorOpen, setInspectorTab]);
 
-  // Default new complaint category when categories load
   useEffect(() => {
     if (categories.length > 0 && !newCatId) {
       setNewCatId(String(categories[0].category_id));
     }
   }, [categories, newCatId]);
 
-  // Filter & sort complaints cleanly
   const visibleComplaints = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return [...complaints]
@@ -124,24 +131,80 @@ export default function WorkspacePage() {
 
   const selected = visibleComplaints.find((c) => c.complaint_id === selectedId) || null;
 
-  // Human-readable portal context (never raw SQL in main UI)
-  const contextLine = useMemo(() => {
-    if (session && profile) {
-      const name = `${profile.first_name || ''} ${profile.last_name || ''}`.trim();
-      const extra = profile.hostel_name
-        ? ` · ${profile.hostel_name}`
-        : profile.designation
-          ? ` · ${profile.designation}`
-          : '';
-      return `Signed in as ${name} (${authRole}${extra})`;
+  const handleQuickAuth = async (opt) => {
+    setDemoBusy(true);
+    try {
+      const res = opt.kind === 'student'
+        ? await studentSignIn(opt.email, opt.pass)
+        : await staffSignIn(opt.email, opt.pass);
+      if (res.error) {
+        toast.error(res.error.message || 'Sign in failed');
+        return;
+      }
+      loginUser(res.session.token, res.profile, res.role);
+      toast.success(`Signed in as ${res.profile.first_name} ${res.profile.last_name} (${res.role})`);
+    } finally {
+      setDemoBusy(false);
     }
-    if (workspaceRole === 'Student') return 'Sample Student view — Raksham Dessai (Mandovi Boys Hostel)';
-    if (workspaceRole === 'Staff') return 'Sample Technician view — Anil Pai (Electrician)';
-    if (workspaceRole === 'Warden') return 'Sample Warden view — Sunita Borkar (Mandovi Boys Hostel)';
-    return `Sample Admin view — All ${complaints.length} campus complaints`;
-  }, [session, profile, authRole, workspaceRole, complaints.length]);
+  };
 
-  // Clean KPI metrics
+  if (!authLoading && !session) {
+    return (
+      <div className="panel" style={{ padding: '28px', maxWidth: '640px', margin: '18px auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div>
+          <span className="eyebrow">Campus portal · Sign in required</span>
+          <h2 className="title" style={{ marginTop: '4px' }}>Access your complaints</h2>
+          <p className="lede" style={{ marginTop: '8px' }}>
+            Complaints, hostel logs, and assignments are protected per user role. Sign in with your campus account to continue.
+          </p>
+        </div>
+
+        <div className="kv">
+          <div><span className="lbl">Student</span><span>Own complaints &amp; ratings</span></div>
+          <div><span className="lbl">Staff</span><span>Assigned work queue</span></div>
+          <div><span className="lbl">Warden</span><span>Hostel tickets &amp; dispatch</span></div>
+          <div><span className="lbl">Admin</span><span>All hostels &amp; SLA rules</span></div>
+        </div>
+
+        <div className="row">
+          <button type="button" className="btn primary" onClick={() => navigate('/login')}>
+            Sign in / Create account →
+          </button>
+        </div>
+
+        <details style={{ borderTop: '1px solid var(--line)', paddingTop: '12px' }}>
+          <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 500, color: 'var(--muted)' }}>
+            Quick evaluator / demo login (authenticated JWT)
+          </summary>
+          <div className="row" style={{ marginTop: '10px' }}>
+            {DEMO_SIGNIN_OPTIONS.map((opt) => (
+              <button
+                key={opt.email}
+                type="button"
+                className="btn sm"
+                disabled={demoBusy}
+                onClick={() => handleQuickAuth(opt)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </details>
+      </div>
+    );
+  }
+
+  const contextLine = (() => {
+    if (!profile) return 'Loading portal...';
+    const name = `${profile.first_name || ''} ${profile.last_name || ''}`.trim();
+    const extra = profile.hostel_name
+      ? ` · ${profile.hostel_name}`
+      : profile.designation
+        ? ` · ${profile.designation}`
+        : '';
+    return `Signed in as ${name} (${authRole}${extra})`;
+  })();
+
   const openCount = complaints.filter((c) => c.status !== 'Resolved').length;
   const resolvedCount = complaints.filter((c) => c.status === 'Resolved').length;
   const escalatedCount = complaints.filter((c) => c.status === 'Escalated').length;
@@ -154,14 +217,22 @@ export default function WorkspacePage() {
     : '—';
 
   const technicians = staffMembers.filter((s) => s.role === 'Staff');
+  const canEdit = authRole && authRole !== 'Student';
+  const canFile = authRole === 'Student' || authRole === 'Admin';
+  const canRate = authRole === 'Student' || authRole === 'Admin';
+  const canAssign = authRole === 'Warden' || authRole === 'Admin';
 
   const handleCreateComplaint = async (e) => {
     e.preventDefault();
-    if (!newDesc.trim()) return;
+    const trimmed = newDesc.trim();
+    if (trimmed.length < 5) {
+      toast.error('Please enter at least 5 characters describing the issue.');
+      return;
+    }
     setSubmittingNew(true);
     try {
       const created = await addComplaint({
-        description: newDesc.trim(),
+        description: trimmed,
         categoryId: parseInt(newCatId, 10) || 1,
       });
       setNewDesc('');
@@ -180,7 +251,7 @@ export default function WorkspacePage() {
   };
 
   const handleStatusClick = async (targetStatus) => {
-    if (!selected) return;
+    if (!selected || !canEdit) return;
     setBusyAction(true);
     const res = await updateStatus(selected.complaint_id, targetStatus, remarks.trim());
     setBusyAction(false);
@@ -193,7 +264,7 @@ export default function WorkspacePage() {
   };
 
   const handleAssignLeastBusy = async () => {
-    if (!selected) return;
+    if (!selected || !canAssign) return;
     setBusyAction(true);
     try {
       const res = await assignStaffToTicket(selected.complaint_id, null, 'least-busy');
@@ -206,7 +277,7 @@ export default function WorkspacePage() {
   };
 
   const handleAssignManual = async () => {
-    if (!selected || !manualStaffId) return;
+    if (!selected || !manualStaffId || !canAssign) return;
     setBusyAction(true);
     try {
       const res = await assignStaffToTicket(selected.complaint_id, parseInt(manualStaffId, 10), 'manual');
@@ -221,7 +292,7 @@ export default function WorkspacePage() {
 
   const handleRatingSubmit = async (e) => {
     e.preventDefault();
-    if (!selected) return;
+    if (!selected || !canRate) return;
     setSubmittingFb(true);
     try {
       const res = await submitFeedback(selected.complaint_id, rating, fbComment);
@@ -261,11 +332,8 @@ export default function WorkspacePage() {
     return { pct, cls, text };
   };
 
-  const canEdit = workspaceRole !== 'Student';
-
   return (
     <>
-      {/* Header + Clean Context Switcher */}
       <div className="ws-head">
         <div>
           <span className="eyebrow">Campus portal</span>
@@ -273,33 +341,14 @@ export default function WorkspacePage() {
           <p className="lede" style={{ fontSize: '14px', marginTop: '4px' }}>{contextLine}</p>
         </div>
 
-        {session ? (
-          <div className="row" style={{ alignItems: 'center' }}>
-            <span className="pill" data-s="Assigned">{authRole} Account</span>
-            <button type="button" className="btn sm" onClick={() => navigate('/login')}>
-              Switch account
-            </button>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' }}>
-            <span className="tag" style={{ fontSize: '10px' }}>Preview as role (demo mode)</span>
-            <div className="roles" role="group" aria-label="Role">
-              {['Student', 'Staff', 'Warden', 'Admin'].map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  aria-pressed={workspaceRole === r}
-                  onClick={() => switchWorkspaceRole(r)}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+        <div className="row" style={{ alignItems: 'center' }}>
+          <span className="pill" data-s="Assigned">{authRole} Account</span>
+          <button type="button" className="btn sm" onClick={() => navigate('/login')}>
+            Switch account
+          </button>
+        </div>
       </div>
 
-      {/* 4 Practical Stats Cards */}
       <div className="stats">
         <div className="stat">
           <span className="tag">Active tickets</span>
@@ -319,24 +368,26 @@ export default function WorkspacePage() {
         </div>
       </div>
 
-      {/* Clean 2-Column Workspace (Queue | Detail) */}
       <div className="ws">
-        {/* Column 1: Queue List + Search + Status Filter + Quick File */}
         <div className="panel">
           <div className="panel-h">
             <span className="tag">
-              {loading ? 'Loading...' : `${visibleComplaints.length} ticket${visibleComplaints.length === 1 ? '' : 's'}`}
+              {loading
+                ? 'Loading...'
+                : `${visibleComplaints.length}${totalCount > complaints.length ? ` / ${totalCount}` : ''} ticket${visibleComplaints.length === 1 ? '' : 's'}`}
             </span>
-            <button
-              type="button"
-              className="btn sm primary"
-              onClick={() => setNewOpen((v) => !v)}
-            >
-              {newOpen ? 'Close form' : '+ File complaint'}
-            </button>
+            {canFile && (
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => setNewOpen((v) => !v)}
+              >
+                {newOpen ? 'Close form' : '+ File complaint'}
+              </button>
+            )}
           </div>
 
-          {newOpen && (
+          {newOpen && canFile && (
             <form
               onSubmit={handleCreateComplaint}
               style={{
@@ -350,11 +401,12 @@ export default function WorkspacePage() {
             >
               <input
                 className="edt"
-                placeholder="Describe the issue (e.g. Fan not working in room A-204)"
+                placeholder="Describe the issue (min 5 chars, e.g. Fan broken in A-204)"
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
                 required
-                maxLength={140}
+                minLength={5}
+                maxLength={500}
               />
               <select
                 className="edt"
@@ -401,31 +453,42 @@ export default function WorkspacePage() {
             {visibleComplaints.length === 0 ? (
               <p style={{ padding: '18px 14px', color: 'var(--muted)', fontSize: '13.5px' }}>
                 {complaints.length === 0
-                  ? 'No complaints yet for this view.'
+                  ? 'No complaints yet for your account.'
                   : 'No complaints match your search or filter.'}
               </p>
             ) : (
-              visibleComplaints.map((item) => (
-                <button
-                  key={item.complaint_id}
-                  type="button"
-                  className="item"
-                  aria-current={item.complaint_id === selected?.complaint_id ? 'true' : 'false'}
-                  onClick={() => setSelectedId(item.complaint_id)}
-                >
-                  <span className="t">{item.description}</span>
-                  <span className="m">
-                    <span className="pill" data-s={item.status}>{item.status}</span>
-                    <span className="mono">#{item.complaint_id}</span>
-                    <span>· {item.category_name}</span>
-                  </span>
-                </button>
-              ))
+              <>
+                {visibleComplaints.map((item) => (
+                  <button
+                    key={item.complaint_id}
+                    type="button"
+                    className="item"
+                    aria-current={item.complaint_id === selected?.complaint_id ? 'true' : 'false'}
+                    onClick={() => setSelectedId(item.complaint_id)}
+                  >
+                    <span className="t">{item.description}</span>
+                    <span className="m">
+                      <span className="pill" data-s={item.status}>{item.status}</span>
+                      <span className="mono">#{item.complaint_id}</span>
+                      <span>· {item.category_name}</span>
+                    </span>
+                  </button>
+                ))}
+                {hasMore && (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    style={{ margin: '10px auto' }}
+                    onClick={loadMoreComplaints}
+                  >
+                    Load older tickets ({complaints.length} / {totalCount})
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
 
-        {/* Column 2: Full-Width Case Detail */}
         {selected ? (
           <div className="panel case">
             <div>
@@ -470,7 +533,6 @@ export default function WorkspacePage() {
               );
             })()}
 
-            {/* Progress / Status Actions */}
             <div>
               <span className="tag">{canEdit ? 'Update ticket status' : 'Resolution progress'}</span>
 
@@ -535,50 +597,51 @@ export default function WorkspacePage() {
                       onChange={(e) => setRemarks(e.target.value)}
                     />
 
-                    <div className="row" style={{ alignItems: 'center' }}>
-                      <button
-                        type="button"
-                        className="btn sm"
-                        disabled={workspaceRole === 'Staff' || selected.status === 'Resolved' || busyAction}
-                        onClick={handleAssignLeastBusy}
-                      >
-                        Auto-assign least busy staff
-                      </button>
+                    {canAssign && (
+                      <div className="row" style={{ alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={selected.status === 'Resolved' || busyAction}
+                          onClick={handleAssignLeastBusy}
+                        >
+                          Auto-assign least busy staff
+                        </button>
 
-                      {(workspaceRole === 'Warden' || workspaceRole === 'Admin') && technicians.length > 0 && (
-                        <>
-                          <select
-                            className="edt"
-                            aria-label="Manual staff dispatch"
-                            style={{ width: 'auto', minWidth: '175px', padding: '6px 8px', fontSize: '13px' }}
-                            value={manualStaffId}
-                            onChange={(e) => setManualStaffId(e.target.value)}
-                          >
-                            <option value="">Pick technician manually...</option>
-                            {technicians.map((st) => (
-                              <option key={st.staff_id} value={st.staff_id}>
-                                {st.first_name} {st.last_name} ({st.active_assignments ?? 0} active)
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            className="btn sm"
-                            disabled={!manualStaffId || busyAction}
-                            onClick={handleAssignManual}
-                          >
-                            Dispatch
-                          </button>
-                        </>
-                      )}
-                    </div>
+                        {technicians.length > 0 && (
+                          <>
+                            <select
+                              className="edt"
+                              aria-label="Manual staff dispatch"
+                              style={{ width: 'auto', minWidth: '175px', padding: '6px 8px', fontSize: '13px' }}
+                              value={manualStaffId}
+                              onChange={(e) => setManualStaffId(e.target.value)}
+                            >
+                              <option value="">Pick technician manually...</option>
+                              {technicians.map((st) => (
+                                <option key={st.staff_id} value={st.staff_id}>
+                                  {st.first_name} {st.last_name} ({st.active_assignments ?? 0} active)
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={!manualStaffId || selected.status === 'Resolved' || busyAction}
+                              onClick={handleAssignManual}
+                            >
+                              Dispatch
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </>
               )}
             </div>
 
-            {/* Satisfaction Rating & Reopen */}
-            {selected.status === 'Resolved' && (
+            {selected.status === 'Resolved' && (canRate || selected.feedback) && (
               <div
                 style={{
                   background: 'var(--surface2)',
@@ -590,40 +653,41 @@ export default function WorkspacePage() {
                   gap: '8px',
                 }}
               >
-                <span className="tag">Rate resolution</span>
+                <span className="tag">{canRate ? 'Rate resolution' : 'Student feedback'}</span>
                 {selected.feedback && (
                   <p style={{ fontSize: '12.5px', color: 'var(--ok)' }}>
                     Submitted rating: <strong>{selected.feedback.rating}/5 ★</strong>
                     {selected.feedback.comments ? ` — "${selected.feedback.comments}"` : ''}
                   </p>
                 )}
-                <form onSubmit={handleRatingSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div className="row" style={{ alignItems: 'center' }}>
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <button
-                        key={star}
-                        type="button"
-                        className={`btn sm ${rating === star ? 'primary' : ''}`}
-                        onClick={() => setRating(star)}
-                      >
-                        {star} ★
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    className="edt"
-                    placeholder="Share feedback (ratings of 1–2 ★ automatically reopen the ticket)..."
-                    value={fbComment}
-                    onChange={(e) => setFbComment(e.target.value)}
-                  />
-                  <button className="btn sm primary" type="submit" disabled={submittingFb} style={{ alignSelf: 'flex-start' }}>
-                    {submittingFb ? 'Saving...' : 'Submit rating'}
-                  </button>
-                </form>
+                {canRate && (
+                  <form onSubmit={handleRatingSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div className="row" style={{ alignItems: 'center' }}>
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          className={`btn sm ${rating === star ? 'primary' : ''}`}
+                          onClick={() => setRating(star)}
+                        >
+                          {star} ★
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      className="edt"
+                      placeholder="Share feedback (ratings of 1–2 ★ automatically reopen the ticket)..."
+                      value={fbComment}
+                      onChange={(e) => setFbComment(e.target.value)}
+                    />
+                    <button className="btn sm primary" type="submit" disabled={submittingFb} style={{ alignSelf: 'flex-start' }}>
+                      {submittingFb ? 'Saving...' : 'Submit rating'}
+                    </button>
+                  </form>
+                )}
               </div>
             )}
 
-            {/* Status Timeline */}
             <div>
               <span className="tag">Status timeline</span>
               <ul className="hist" style={{ marginTop: '8px' }}>

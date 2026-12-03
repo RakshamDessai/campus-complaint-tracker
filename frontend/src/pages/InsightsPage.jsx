@@ -1,10 +1,14 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { getInsightsData, updateCategorySla } from '../lib/db';
 import { useComplaints } from '../context/ComplaintContext';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 
 export default function InsightsPage() {
-  const { toggleStaffAvailability, staffMembers, complaints } = useComplaints();
+  const navigate = useNavigate();
+  const { complaints } = useComplaints();
+  const { session, role, profile, loading: authLoading } = useAuth();
   const { toast } = useToast();
 
   const [data, setData] = useState(null);
@@ -12,7 +16,14 @@ export default function InsightsPage() {
   const [slaDrafts, setSlaDrafts] = useState({});
   const [savingCatId, setSavingCatId] = useState(null);
 
+  const isAuthorized = Boolean(session && (role === 'Warden' || role === 'Admin'));
+  const isAdmin = role === 'Admin';
+
   const loadInsights = async () => {
+    if (!isAuthorized) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await getInsightsData();
@@ -23,24 +34,61 @@ export default function InsightsPage() {
       });
       setSlaDrafts(draft);
     } catch (err) {
-      toast.error(err.message || 'Failed to load insights');
+      toast.error(err.message || 'Failed to load analytics');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadInsights();
-  }, []);
+    if (!authLoading) {
+      loadInsights();
+    }
+  }, [authLoading, session?.token, role]);
+
+  if (!authLoading && !session) {
+    return (
+      <div className="panel" style={{ padding: '28px', maxWidth: '560px', margin: '24px auto' }}>
+        <span className="eyebrow">Authentication required</span>
+        <h2 className="title" style={{ marginTop: '4px' }}>Sign in to view analytics</h2>
+        <p className="lede" style={{ marginTop: '8px' }}>
+          Hotspots, staff workloads, CSV exports, and SLA settings are available to Hostel Wardens and Campus Administrators.
+        </p>
+        <div className="row" style={{ marginTop: '16px' }}>
+          <button type="button" className="btn primary" onClick={() => navigate('/login')}>
+            Sign in →
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authLoading && !isAuthorized) {
+    return (
+      <div className="panel" style={{ padding: '28px', maxWidth: '560px', margin: '24px auto' }}>
+        <span className="eyebrow">Access restricted</span>
+        <h2 className="title" style={{ marginTop: '4px' }}>Warden &amp; Admin access only</h2>
+        <p className="lede" style={{ marginTop: '8px' }}>
+          Campus-wide analytics, staff roster loads, CSV exports, and SLA rules are restricted to Wardens and Administrators.
+        </p>
+        <div className="row" style={{ marginTop: '16px' }}>
+          <button type="button" className="btn primary" onClick={() => navigate('/workspace')}>
+            ← Back to complaints
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleSaveSla = async (catId) => {
+    if (!isAdmin) return;
     setSavingCatId(catId);
     try {
       await updateCategorySla(catId, slaDrafts[catId]);
-      toast.success('Updated category SLA turnaround limit in PostgreSQL');
+      toast.success('Updated category SLA deadline.');
       loadInsights();
     } catch (err) {
-      toast.error(err.message || 'Database rejected invalid SLA days');
+      toast.error(err.message || 'SLA days must be between 1 and 60.');
     } finally {
       setSavingCatId(null);
     }
@@ -66,12 +114,12 @@ export default function InsightsPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', 'campus-grievance-report.csv');
+    link.setAttribute('download', `grievance-report-${role.toLowerCase()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    toast.success(`Exported ${rowsToExport.length} records to campus-grievance-report.csv`);
+    toast.success(`Exported ${rowsToExport.length} records to CSV.`);
   };
 
   const metrics = data?.metrics || {};
@@ -79,25 +127,22 @@ export default function InsightsPage() {
   const workloads = data?.workloads || [];
   const categories = data?.categories || [];
 
-  const availabilityMap = {};
-  staffMembers.forEach((s) => {
-    availabilityMap[s.staff_id] = s.isAvailable !== false;
-  });
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
       <div className="ws-head" style={{ marginBottom: 0 }}>
         <div>
-          <span className="eyebrow">Analytics &amp; operations</span>
+          <span className="eyebrow">
+            Analytics · {role === 'Warden' ? (profile?.hostel_name || 'Your hostel') : 'All hostels'}
+          </span>
           <h2 className="title">Hotspots, workload &amp; SLA targets</h2>
           <p className="lede">
-            Track recurring issues across hostels, monitor staff workload balance, and adjust resolution deadlines.
+            Track recurring hostel issues, staff workload balance, and resolution deadlines.
           </p>
         </div>
 
         <div className="row">
           <button type="button" className="btn sm" onClick={handleExportCsv}>
-            Export CSV
+            Export CSV ({complaints.length})
           </button>
           <button type="button" className="btn sm" onClick={loadInsights} disabled={loading}>
             {loading ? 'Refreshing...' : 'Refresh analytics'}
@@ -105,7 +150,7 @@ export default function InsightsPage() {
         </div>
       </div>
 
-      {/* Success Measures Row */}
+      {/* Metrics Row */}
       <div className="stats" style={{ marginBottom: 0 }}>
         <div className="stat">
           <span className="tag">Total recorded</span>
@@ -125,7 +170,7 @@ export default function InsightsPage() {
         </div>
       </div>
 
-      {/* Recurring Hotspot Detection */}
+      {/* Hotspot Detection */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         <div>
           <span className="eyebrow">Recurring issues</span>
@@ -137,7 +182,7 @@ export default function InsightsPage() {
         <div className="cards">
           {hotspots.length === 0 ? (
             <div className="panel" style={{ padding: '18px', color: 'var(--muted)' }}>
-              {loading ? 'Scanning clusters...' : 'No systemic complaint clusters detected yet.'}
+              {loading ? 'Scanning clusters...' : 'No recurring complaint clusters detected yet.'}
             </div>
           ) : (
             hotspots.map((h) => {
@@ -166,7 +211,7 @@ export default function InsightsPage() {
         </div>
       </section>
 
-      {/* Staff Workload & Duty Roster */}
+      {/* Staff Workload & Roster */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         <div>
           <span className="eyebrow">Technicians &amp; wardens</span>
@@ -184,13 +229,13 @@ export default function InsightsPage() {
                 <th>Designation</th>
                 <th>Department</th>
                 <th>Active load</th>
-                <th>Total</th>
-                <th>Shift</th>
+                <th>Total handled</th>
+                <th>Availability</th>
               </tr>
             </thead>
             <tbody>
               {workloads.map((w) => {
-                const isAvail = availabilityMap[w.staff_id] !== false;
+                const activeCount = w.active_assignments ?? 0;
                 return (
                   <tr key={w.staff_id}>
                     <td className="mono">#{w.staff_id}</td>
@@ -198,22 +243,15 @@ export default function InsightsPage() {
                     <td>{w.designation}</td>
                     <td>{w.dept_name}</td>
                     <td className="mono">
-                      <span className="pill" data-s={w.active_assignments > 0 ? 'Assigned' : 'Resolved'}>
-                        {w.active_assignments} active
+                      <span className="pill" data-s={activeCount > 0 ? 'Assigned' : 'Resolved'}>
+                        {activeCount} active
                       </span>
                     </td>
                     <td className="mono">{w.total_assignments}</td>
                     <td>
-                      <button
-                        type="button"
-                        className="btn sm"
-                        onClick={() => {
-                          toggleStaffAvailability(w.staff_id);
-                          toast.info(`${w.staff_name} marked ${isAvail ? 'Off-Duty' : 'On-Duty'}`);
-                        }}
-                      >
-                        {isAvail ? 'On-Duty' : 'Off-Duty'}
-                      </button>
+                      <span className="pill" data-s={activeCount === 0 ? 'Resolved' : activeCount >= 3 ? 'Escalated' : 'Open'}>
+                        {activeCount === 0 ? 'Ready' : activeCount >= 3 ? 'High load' : 'Active'}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -223,10 +261,10 @@ export default function InsightsPage() {
         </div>
       </section>
 
-      {/* Category SLA Configuration */}
+      {/* Category SLA Configuration (Admin-editable; Warden read-only) */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         <div>
-          <span className="eyebrow">Resolution targets</span>
+          <span className="eyebrow">Resolution targets {isAdmin ? '· Admin editable' : '· Read-only for Wardens'}</span>
           <h3 style={{ font: '600 17px/1.3 var(--font-body)', marginTop: '4px' }}>
             SLA Deadlines per Category
           </h3>
@@ -238,7 +276,7 @@ export default function InsightsPage() {
               <tr>
                 <th>Category</th>
                 <th>SLA target (days)</th>
-                <th>Action</th>
+                {isAdmin && <th>Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -246,26 +284,34 @@ export default function InsightsPage() {
                 <tr key={cat.category_id}>
                   <td style={{ fontWeight: 500 }}>{cat.category_name}</td>
                   <td>
-                    <input
-                      type="number"
-                      className="edt"
-                      style={{ width: '90px' }}
-                      value={slaDrafts[cat.category_id] ?? cat.sla_days}
-                      onChange={(e) =>
-                        setSlaDrafts((prev) => ({ ...prev, [cat.category_id]: e.target.value }))
-                      }
-                    />
+                    {isAdmin ? (
+                      <input
+                        type="number"
+                        min={1}
+                        max={60}
+                        className="edt"
+                        style={{ width: '90px' }}
+                        value={slaDrafts[cat.category_id] ?? cat.sla_days}
+                        onChange={(e) =>
+                          setSlaDrafts((prev) => ({ ...prev, [cat.category_id]: e.target.value }))
+                        }
+                      />
+                    ) : (
+                      <span className="mono">{cat.sla_days} day(s)</span>
+                    )}
                   </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={savingCatId === cat.category_id}
-                      onClick={() => handleSaveSla(cat.category_id)}
-                    >
-                      {savingCatId === cat.category_id ? 'Saving...' : 'Update SLA'}
-                    </button>
-                  </td>
+                  {isAdmin && (
+                    <td>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={savingCatId === cat.category_id}
+                        onClick={() => handleSaveSla(cat.category_id)}
+                      >
+                        {savingCatId === cat.category_id ? 'Saving...' : 'Update SLA'}
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

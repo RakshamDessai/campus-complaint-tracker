@@ -61,6 +61,27 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     checkAuth();
+
+    const handleUnauthorized = () => {
+      setSession(null);
+      setUser(null);
+      setProfile(null);
+      setRole(null);
+      setLoading(false);
+    };
+
+    const handleStorage = (e) => {
+      if (e.key === 'campus_auth_token') {
+        checkAuth();
+      }
+    };
+
+    window.addEventListener('auth:unauthorized', handleUnauthorized);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('auth:unauthorized', handleUnauthorized);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, []);
 
   return (

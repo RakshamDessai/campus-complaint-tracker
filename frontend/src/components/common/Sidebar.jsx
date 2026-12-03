@@ -6,11 +6,12 @@ import { useToast } from '../../context/ToastContext';
 
 export default function Sidebar() {
   const { session, profile, role, logout } = useAuth();
-  const { switchWorkspaceRole } = useComplaints();
+  const { notifications, unreadCount, markAllNotificationsRead } = useComplaints();
   const { toast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
 
+  const [notifOpen, setNotifOpen] = useState(false);
   const [theme, setTheme] = useState(() => {
     const saved = localStorage.getItem('campus_theme');
     if (saved) return saved;
@@ -23,19 +24,21 @@ export default function Sidebar() {
   }, [theme]);
 
   const toggleTheme = () => {
-    setTheme(prev => (prev === 'dark' ? 'light' : 'dark'));
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  const handleNewComplaint = async () => {
+  const handleNewComplaint = () => {
     if (!session) {
-      await switchWorkspaceRole('Student');
+      navigate('/login');
+      return;
     }
     navigate('/workspace?new=1');
   };
 
   const handleLogout = async () => {
+    setNotifOpen(false);
     await logout();
-    toast.info('Signed out cleanly. Switched back to showcase workspace.');
+    toast.info('Signed out cleanly.');
     navigate('/');
   };
 
@@ -47,6 +50,16 @@ export default function Sidebar() {
   const fullName = profile
     ? `${profile.first_name || ''} ${profile.last_name || ''}`.trim()
     : '';
+
+  const canViewOpsPages = Boolean(session && (role === 'Warden' || role === 'Admin'));
+  const canFileComplaint = !session || role === 'Student' || role === 'Admin';
+  const complaintsLabel = role === 'Student'
+    ? 'My complaints'
+    : role === 'Staff'
+      ? 'Assigned work'
+      : role === 'Warden'
+        ? 'Hostel queue'
+        : 'Complaints';
 
   return (
     <aside className="side">
@@ -82,32 +95,68 @@ export default function Sidebar() {
             <rect x="2" y="3" width="12" height="10" rx="1.5" />
             <path d="M6 3v10" />
           </svg>
-          Complaints
+          {complaintsLabel}
         </button>
 
-        <button
-          type="button"
-          onClick={() => navigate('/audit-log')}
-          aria-current={isNavActive('/audit-log') ? 'page' : 'false'}
-        >
-          <svg viewBox="0 0 16 16">
-            <circle cx="8" cy="8" r="5.5" />
-            <path d="M8 5v3.2l2 1.3" />
-          </svg>
-          Activity log
-        </button>
+        {canViewOpsPages && (
+          <button
+            type="button"
+            onClick={() => navigate('/audit-log')}
+            aria-current={isNavActive('/audit-log') ? 'page' : 'false'}
+          >
+            <svg viewBox="0 0 16 16">
+              <circle cx="8" cy="8" r="5.5" />
+              <path d="M8 5v3.2l2 1.3" />
+            </svg>
+            Activity log
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => navigate('/insights')}
-          aria-current={isNavActive('/insights') ? 'page' : 'false'}
-        >
-          <svg viewBox="0 0 16 16">
-            <path d="M2.5 13V9M6.5 13V5M10.5 13V7M14.5 13V3" />
-          </svg>
-          Analytics
-        </button>
+        {canViewOpsPages && (
+          <button
+            type="button"
+            onClick={() => navigate('/insights')}
+            aria-current={isNavActive('/insights') ? 'page' : 'false'}
+          >
+            <svg viewBox="0 0 16 16">
+              <path d="M2.5 13V9M6.5 13V5M10.5 13V7M14.5 13V3" />
+            </svg>
+            Analytics
+          </button>
+        )}
       </nav>
+
+      {notifOpen && session && (
+        <div className="notif-pop" role="dialog" aria-label="Notifications">
+          <div className="notif-head">
+            <span className="tag">Notifications ({unreadCount} unread)</span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              {unreadCount > 0 && (
+                <button type="button" className="btn ghost sm" style={{ padding: '2px 6px', fontSize: '11px' }} onClick={markAllNotificationsRead}>
+                  Mark read
+                </button>
+              )}
+              <button type="button" className="btn ghost sm" style={{ padding: '2px 6px', fontSize: '11px' }} onClick={() => setNotifOpen(false)}>
+                ×
+              </button>
+            </div>
+          </div>
+          <div className="notif-list">
+            {notifications.length === 0 ? (
+              <p style={{ padding: '12px', color: 'var(--muted)', fontSize: '12.5px' }}>No updates yet.</p>
+            ) : (
+              notifications.slice(0, 8).map((n) => (
+                <div key={n.notification_id} className={`notif-item ${!n.is_read ? 'unread' : ''}`}>
+                  <p>{n.message}</p>
+                  <span>
+                    {n.created_at ? new Date(n.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Just now'}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="side-foot">
         {session && fullName ? (
@@ -116,14 +165,25 @@ export default function Sidebar() {
               <span className="acc-name" title={fullName}>{fullName}</span>
               <span className="acc-role">{role}</span>
             </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="btn ghost sm"
-              style={{ padding: '4px 6px', fontSize: '12px', justifyContent: 'flex-start' }}
-            >
-              Sign out →
-            </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="btn ghost sm"
+                style={{ padding: '3px 6px', fontSize: '12px', justifyContent: 'flex-start' }}
+              >
+                Sign out →
+              </button>
+              <button
+                type="button"
+                onClick={() => setNotifOpen((v) => !v)}
+                className="btn ghost sm"
+                aria-label="Toggle notifications"
+                style={{ padding: '3px 7px', fontSize: '11.5px', position: 'relative' }}
+              >
+                <span>Alerts{unreadCount > 0 ? ` (${unreadCount})` : ''}</span>
+              </button>
+            </div>
           </div>
         ) : (
           <button
@@ -144,9 +204,11 @@ export default function Sidebar() {
           <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
         </button>
 
-        <button type="button" className="btn primary" onClick={handleNewComplaint}>
-          + New complaint
-        </button>
+        {canFileComplaint && (
+          <button type="button" className="btn primary" onClick={handleNewComplaint}>
+            + New complaint
+          </button>
+        )}
       </div>
     </aside>
   );
