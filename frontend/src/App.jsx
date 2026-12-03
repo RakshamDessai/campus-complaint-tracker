@@ -4,6 +4,7 @@ import { ToastProvider } from './context/ToastContext';
 import { DbInspectorProvider } from './context/DbInspectorContext';
 import { ComplaintProvider } from './context/ComplaintContext';
 import Sidebar from './components/common/Sidebar';
+import DatabaseInspector from './components/dev/DatabaseInspector';
 
 import HomePage from './pages/HomePage';
 import WorkspacePage from './pages/WorkspacePage';
@@ -39,6 +40,7 @@ export default function App() {
                 </Routes>
               </div>
             </main>
+            <DatabaseInspector />
           </div>
         </ComplaintProvider>
       </DbInspectorProvider>

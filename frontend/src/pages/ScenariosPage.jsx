@@ -30,7 +30,7 @@ export default function ScenariosPage() {
 
   const launch = async (scen) => {
     await switchWorkspaceRole(scen.role);
-    navigate(`/workspace?tab=${scen.tab}&prefer=${encodeURIComponent(scen.preferStatus.join(','))}`);
+    navigate(`/workspace?openInspector=1&tab=${scen.tab}&prefer=${encodeURIComponent(scen.preferStatus.join(','))}`);
   };
 
   const handleResetDemo = async () => {

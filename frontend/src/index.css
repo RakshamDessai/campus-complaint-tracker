@@ -625,9 +625,22 @@ h2.title {
 
 .ws {
   display: grid;
-  grid-template-columns: minmax(0, 300px) minmax(0, 1fr) minmax(0, 360px);
-  gap: 16px;
+  grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+  gap: 18px;
   align-items: start;
+}
+
+.ws-filter {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--side);
+}
+
+.ws-filter .edt {
+  padding: 6px 9px;
+  font-size: 13px;
 }
 
 .panel {
@@ -882,7 +895,95 @@ input.edt:focus, select.edt:focus, textarea.edt:focus {
   border-color: var(--link);
 }
 
-/* Database Inspector Console */
+/* Database Inspector Floating Pill + Minimizable Drawer */
+.inspector-pill {
+  position: fixed;
+  right: 18px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--con-line);
+  background: var(--con-bg);
+  color: var(--con-ink);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.inspector-pill:hover {
+  border-color: var(--c-sql);
+}
+
+.inspector-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-ok);
+  flex-shrink: 0;
+}
+
+.inspector-count {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--con-line);
+  color: var(--c-evt);
+  font-size: 11px;
+}
+
+.inspector-drawer {
+  position: fixed;
+  right: 18px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(540px, calc(100vh - 36px));
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+}
+
+.inspector-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--con-line);
+  background: rgba(0, 0, 0, .18);
+}
+
+.inspector-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--con-ink);
+}
+
+.inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inspector-mini-btn {
+  background: none;
+  border: 1px solid var(--con-line);
+  color: var(--con-dim);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font: 500 11px/1.2 var(--font-mono);
+}
+
+.inspector-mini-btn:hover:not(:disabled) {
+  color: var(--con-ink);
+  border-color: var(--c-sql);
+}
+
 .console {
   background: var(--con-bg);
   color: var(--con-ink);
@@ -896,6 +997,7 @@ input.edt:focus, select.edt:focus, textarea.edt:focus {
 .console .tabs {
   display: flex;
   border-bottom: 1px solid var(--con-line);
+  flex-shrink: 0;
 }
 
 .console .tabs button {
@@ -917,8 +1019,8 @@ input.edt:focus, select.edt:focus, textarea.edt:focus {
 .console .out {
   padding: 12px 13px;
   font: 400 12px/1.55 var(--font-mono);
-  max-height: 540px;
-  min-height: 260px;
+  max-height: 390px;
+  min-height: 220px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1002,7 +1104,7 @@ table.log td.by {
 .toast-bar {
   position: fixed;
   left: 50%;
-  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  top: 16px;
   transform: translateX(-50%);
   background: var(--primary);
   color: var(--primary-ink);
@@ -1010,7 +1112,7 @@ table.log td.by {
   border-radius: 10px;
   box-shadow: var(--shadow);
   max-width: min(92vw, 560px);
-  z-index: 60;
+  z-index: 65;
   font-size: 13.5px;
   font-weight: 500;
   display: flex;
@@ -1024,12 +1126,9 @@ table.log td.by {
 }
 
 /* Responsive */
-@media (max-width: 1100px) {
+@media (max-width: 960px) {
   .ws {
-    grid-template-columns: minmax(0, 280px) minmax(0, 1fr);
-  }
-  .ws .console {
-    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

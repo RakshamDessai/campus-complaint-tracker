@@ -134,19 +134,19 @@ function HeroArt() {
       </g>
 
       <text x="330" y="272" fontSize="22" fill="var(--link)" style={{ fontFamily: 'var(--font-hand)' }}>
-        audit trail →
+        updates tracked live →
       </text>
 
       <g transform="rotate(3 410 330)">
         <rect x="318" y="290" width="170" height="92" rx="6" fill="var(--con-bg)" stroke="var(--ink)" strokeWidth="1.6" />
         <text x="332" y="314" fontSize="11" fill="var(--c-trig)" style={{ fontFamily: 'var(--font-mono)' }}>
-          trg_audit fired
+          Staff: Anil Pai
         </text>
         <text x="332" y="334" fontSize="11" fill="var(--c-ok)" style={{ fontFamily: 'var(--font-mono)' }}>
-          1 row affected
+          Fixed · Room A-204
         </text>
-        <text x="332" y="354" fontSize="11" fill="var(--c-rej)" style={{ fontFamily: 'var(--font-mono)' }}>
-          ERROR 1644
+        <text x="332" y="354" fontSize="11" fill="var(--c-evt)" style={{ fontFamily: 'var(--font-mono)' }}>
+          Status: Resolved ✓
         </text>
       </g>
 
@@ -231,38 +231,110 @@ export function ScenarioArt({ index }) {
   );
 }
 
+function WorkflowArt({ index }) {
+  if (index === 0) {
+    return (
+      <svg viewBox="0 0 320 170">
+        <defs>
+          <marker id="arrowW0" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 0 8 4 0 8z" fill="var(--ink)" />
+          </marker>
+        </defs>
+        {[['Open', 20], ['Assigned', 95], ['In-Prog', 170], ['Resolved', 245]].map(([label, x], i) => (
+          <g key={label}>
+            <rect x={x} y="62" width="62" height="28" rx="14" fill="var(--surface)" stroke="var(--ink)" strokeWidth="1.3" />
+            <text x={x + 31} y="80" textAnchor="middle" fontSize="10" fill="var(--ink)" style={{ fontFamily: 'var(--font-mono)' }}>
+              {label}
+            </text>
+            {i < 3 && <path d={`M${x + 62} 76h13`} stroke="var(--ink)" markerEnd="url(#arrowW0)" />}
+          </g>
+        ))}
+        <text x="160" y="130" fontSize="20" textAnchor="middle" fill="var(--link)" style={{ fontFamily: 'var(--font-hand)' }}>
+          every ticket follows clear steps
+        </text>
+      </svg>
+    );
+  }
+  if (index === 1) {
+    return (
+      <svg viewBox="0 0 320 170">
+        <text x="20" y="34" fontSize="11" fill="var(--muted)" style={{ fontFamily: 'var(--font-mono)' }}>
+          TARGET · 2 DAYS
+        </text>
+        {[0, 1, 2, 3].map((i) => (
+          <g key={i}>
+            <line x1={30 + i * 75} y1="62" x2={30 + i * 75} y2="86" stroke="var(--ink)" />
+            <text x={30 + i * 75} y="104" textAnchor="middle" fontSize="10" fill="var(--muted)" style={{ fontFamily: 'var(--font-mono)' }}>
+              Day {i}
+            </text>
+          </g>
+        ))}
+        <rect x="30" y="68" width="150" height="12" rx="6" fill="var(--warn)" />
+        <rect x="180" y="68" width="75" height="12" rx="6" fill="var(--crit)" />
+        <circle cx="180" cy="74" r="9" fill="var(--surface)" stroke="var(--crit)" strokeWidth="2" />
+        <text x="160" y="136" textAnchor="middle" fontSize="20" fill="var(--crit)" style={{ fontFamily: 'var(--font-hand)' }}>
+          escalates automatically if delayed
+        </text>
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 320 170">
+      <text x="20" y="32" fontSize="11" fill="var(--muted)" style={{ fontFamily: 'var(--font-mono)' }}>
+        MANDOVI · ZUARI · CHAPORA
+      </text>
+      <rect x="20" y="48" width="210" height="18" rx="4" fill="var(--crit)" />
+      <text x="28" y="61" fontSize="10" fill="#fff" style={{ fontFamily: 'var(--font-mono)' }}>
+        Electrical · 5 tickets
+      </text>
+      <rect x="20" y="76" width="165" height="18" rx="4" fill="var(--warn)" />
+      <text x="28" y="89" fontSize="10" fill="#fff" style={{ fontFamily: 'var(--font-mono)' }}>
+        Wi-Fi · 4 tickets
+      </text>
+      <rect x="20" y="104" width="185" height="18" rx="4" fill="var(--ok)" />
+      <text x="28" y="117" fontSize="10" fill="#fff" style={{ fontFamily: 'var(--font-mono)' }}>
+        Resolved · 92% on time
+      </text>
+      <text x="160" y="150" textAnchor="middle" fontSize="20" fill="var(--link)" style={{ fontFamily: 'var(--font-hand)' }}>
+        spot hostel hotspots at a glance
+      </text>
+    </svg>
+  );
+}
+
 export default function HomePage() {
   const navigate = useNavigate();
   const { switchWorkspaceRole } = useComplaints();
-
-  const launchScenario = async (scen) => {
-    await switchWorkspaceRole(scen.role);
-    const statuses = scen.preferStatus.join(',');
-    navigate(`/workspace?tab=${scen.tab}&prefer=${encodeURIComponent(statuses)}`);
-  };
 
   return (
     <>
       <section className="hero">
         <div className="hero-copy">
-          <span className="eyebrow">Turn complaints into records</span>
+          <span className="eyebrow">Campus &amp; hostel grievance portal</span>
           <h1 className="display">
             Nothing gets
             <br />
             ignored<span className="dot">.</span>
           </h1>
           <p className="lede">
-            On our campus, complaints disappear into WhatsApp groups. File a campus complaint and watch the database enforce its lifecycle, escalate it on time and keep a full audit trail.
+            No more lost messages in hostel WhatsApp groups. File maintenance, Wi-Fi, mess, or room complaints in seconds and follow every repair step until it&apos;s resolved.
           </p>
           <div className="row">
             <button type="button" className="btn primary" onClick={() => navigate('/workspace')}>
-              Open the workspace
+              View complaints
             </button>
-            <button type="button" className="btn" onClick={() => navigate('/scenarios')}>
-              Try a scenario →
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                await switchWorkspaceRole('Student');
+                navigate('/workspace?new=1');
+              }}
+            >
+              + File a complaint
             </button>
             <button type="button" className="btn" onClick={() => navigate('/login')}>
-              Student / Staff login
+              Sign in / Register
             </button>
           </div>
           <span className="tag">Hostel · Mess · Academics · Infrastructure · IT</span>
@@ -274,28 +346,77 @@ export default function HomePage() {
       </section>
 
       <div className="section-head">
-        <span className="eyebrow">Try a scenario</span>
+        <span className="eyebrow">How it works</span>
       </div>
 
       <div className="cards">
-        {COMPETITION_SCENARIOS.map((s, i) => (
-          <article key={s.t} className="card">
-            <div className="art">
-              <div className="sheet">
-                <ScenarioArt index={i} />
-              </div>
+        <article className="card">
+          <div className="art">
+            <div className="sheet">
+              <WorkflowArt index={0} />
             </div>
-            <div className="body">
-              <h3>{s.t}</h3>
-              <span className="sub">{s.s}</span>
-              <p className="desc">{s.d}</p>
+          </div>
+          <div className="body">
+            <h3>1. Report in seconds</h3>
+            <span className="sub">Students &amp; Residents</span>
+            <p className="desc">
+              Submit hostel electrical, plumbing, Wi-Fi, or mess issues with clear tracking from intake to verified repair.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="go"
+            onClick={async () => {
+              await switchWorkspaceRole('Student');
+              navigate('/workspace?new=1');
+            }}
+          >
+            <span>File a complaint</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        </article>
+
+        <article className="card">
+          <div className="art">
+            <div className="sheet">
+              <WorkflowArt index={1} />
             </div>
-            <button type="button" className="go" onClick={() => launchScenario(s)}>
-              <span>Try this scenario</span>
-              <span aria-hidden="true">→</span>
-            </button>
-          </article>
-        ))}
+          </div>
+          <div className="body">
+            <h3>2. Assigned with clear SLAs</h3>
+            <span className="sub">Wardens &amp; Technicians</span>
+            <p className="desc">
+              Tickets dispatch automatically to available staff and escalate cleanly if service deadlines pass without action.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="go"
+            onClick={() => navigate('/workspace')}
+          >
+            <span>Open complaints portal</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        </article>
+
+        <article className="card">
+          <div className="art">
+            <div className="sheet">
+              <WorkflowArt index={2} />
+            </div>
+          </div>
+          <div className="body">
+            <h3>3. Hotspots &amp; transparency</h3>
+            <span className="sub">Administration &amp; Analytics</span>
+            <p className="desc">
+              Spot recurring block problems early, balance technician workload, review activity logs, and export CSV reports.
+            </p>
+          </div>
+          <button type="button" className="go" onClick={() => navigate('/insights')}>
+            <span>Open analytics</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        </article>
       </div>
     </>
   );

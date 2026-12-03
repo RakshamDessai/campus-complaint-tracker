@@ -88,10 +88,10 @@ export default function InsightsPage() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
       <div className="ws-head" style={{ marginBottom: 0 }}>
         <div>
-          <span className="eyebrow">Insights &amp; governance</span>
-          <h2 className="title">Hotspots, workload &amp; SLA rules</h2>
-          <p className="viewline">
-            SELECT hostel_name, category_name, COUNT(*) FROM vw_hotspots GROUP BY hostel_name, category_name HAVING COUNT(*) &gt;= 3;
+          <span className="eyebrow">Analytics &amp; operations</span>
+          <h2 className="title">Hotspots, workload &amp; SLA targets</h2>
+          <p className="lede">
+            Track recurring issues across hostels, monitor staff workload balance, and adjust resolution deadlines.
           </p>
         </div>
 
@@ -125,12 +125,12 @@ export default function InsightsPage() {
         </div>
       </div>
 
-      {/* Signature Feature #1: Hotspot Detection */}
+      {/* Recurring Hotspot Detection */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         <div>
-          <span className="eyebrow">Signature feature · vw_hotspots</span>
+          <span className="eyebrow">Recurring issues</span>
           <h3 style={{ font: '600 17px/1.3 var(--font-body)', marginTop: '4px' }}>
-            Systemic Hotspot Detection (3+ complaints in same hostel &amp; category)
+            Hostel &amp; Category Hotspots (3+ tickets)
           </h3>
         </div>
 
@@ -169,7 +169,7 @@ export default function InsightsPage() {
       {/* Staff Workload & Duty Roster */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         <div>
-          <span className="eyebrow">View · v_staff_workload</span>
+          <span className="eyebrow">Technicians &amp; wardens</span>
           <h3 style={{ font: '600 17px/1.3 var(--font-body)', marginTop: '4px' }}>
             Staff Workload &amp; Roster
           </h3>
@@ -223,12 +223,12 @@ export default function InsightsPage() {
         </div>
       </section>
 
-      {/* Category SLA Configuration (CHECK sla_days > 0) */}
+      {/* Category SLA Configuration */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         <div>
-          <span className="eyebrow">Constraints · CHECK (sla_days &gt; 0)</span>
+          <span className="eyebrow">Resolution targets</span>
           <h3 style={{ font: '600 17px/1.3 var(--font-body)', marginTop: '4px' }}>
-            SLA Thresholds per Category
+            SLA Deadlines per Category
           </h3>
         </div>
 

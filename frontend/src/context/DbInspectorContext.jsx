@@ -14,6 +14,8 @@ export function DbInspectorProvider({ children }) {
   ]);
   const [indexActive, setIndexActive] = useState(false);
   const [demoDayOffset, setDemoDayOffset] = useState(0);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState('activity');
   const logEndRef = useRef(null);
 
   const appendEvents = useCallback((events = []) => {
@@ -94,6 +96,10 @@ export function DbInspectorProvider({ children }) {
         setIndexActive,
         demoDayOffset,
         setDemoDayOffset,
+        inspectorOpen,
+        setInspectorOpen,
+        inspectorTab,
+        setInspectorTab,
         logEndRef,
       }}
     >

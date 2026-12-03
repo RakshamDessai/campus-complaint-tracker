@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useDbInspector } from '../../context/DbInspectorContext';
+import { useComplaints } from '../../context/ComplaintContext';
 import { runExplainPlan } from '../../lib/db';
 import { useToast } from '../../context/ToastContext';
 
@@ -11,8 +13,20 @@ const DEMO_CHEAT_SHEET = [
   { role: 'Admin', name: 'Rajesh Gawas', email: 'rajesh.gawas@campus.edu', pass: 'admin123', info: 'Campus Administrator' },
 ];
 
-export default function DatabaseInspector({ tab, setTab }) {
-  const { logs, clearLogs, indexActive, setIndexActive } = useDbInspector();
+export default function DatabaseInspector() {
+  const navigate = useNavigate();
+  const {
+    logs,
+    clearLogs,
+    indexActive,
+    setIndexActive,
+    demoDayOffset,
+    inspectorOpen,
+    setInspectorOpen,
+    inspectorTab,
+    setInspectorTab,
+  } = useDbInspector();
+  const { advanceDemoDay, resetDemoData } = useComplaints();
   const { toast } = useToast();
   const outRef = useRef(null);
 
@@ -22,14 +36,15 @@ export default function DatabaseInspector({ tab, setTab }) {
     measuredMs: null,
   });
   const [runningExplain, setRunningExplain] = useState(false);
+  const [simBusy, setSimBusy] = useState(false);
   const [copiedId, setCopiedId] = useState('');
   const [projectorFont, setProjectorFont] = useState(false);
 
   useEffect(() => {
-    if (outRef.current && tab === 'activity') {
+    if (outRef.current && inspectorOpen && inspectorTab === 'activity') {
       outRef.current.scrollTop = outRef.current.scrollHeight;
     }
-  }, [logs, tab]);
+  }, [logs, inspectorOpen, inspectorTab]);
 
   const handleToggleIndex = async () => {
     setRunningExplain(true);
@@ -54,6 +69,34 @@ export default function DatabaseInspector({ tab, setTab }) {
     }
   };
 
+  const handleAdvanceDay = async () => {
+    setSimBusy(true);
+    try {
+      const res = await advanceDemoDay();
+      toast.info(
+        res.escalatedCount > 0
+          ? `${res.escalatedCount} overdue ticket(s) auto-escalated (Day +${res.demoDayOffset}).`
+          : `Clock simulated to Day +${res.demoDayOffset}. No new tickets crossed SLA.`
+      );
+    } catch (err) {
+      toast.error(err.message || 'Failed to advance day');
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
+  const handleResetDemo = async () => {
+    setSimBusy(true);
+    try {
+      await resetDemoData();
+      toast.success('Sample grievances restored and simulation clock reset to Day +0.');
+    } catch (err) {
+      toast.error(err.message || 'Failed to reset sample data');
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
   const handleCopy = async (text, key) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -64,99 +107,113 @@ export default function DatabaseInspector({ tab, setTab }) {
     }
   };
 
+  if (!inspectorOpen) {
+    return (
+      <button
+        type="button"
+        className="inspector-pill"
+        aria-label="Open DBMS Inspector"
+        onClick={() => setInspectorOpen(true)}
+      >
+        <span className="inspector-dot" aria-hidden="true" />
+        <span className="mono">DBMS Inspector</span>
+        <span className="inspector-count mono">{logs.length}</span>
+      </button>
+    );
+  }
+
   return (
-    <div className="console" aria-label="Database Inspector">
+    <aside className="console inspector-drawer" aria-label="DBMS Inspector">
+      <div className="inspector-top">
+        <div className="inspector-title">
+          <span className="inspector-dot" aria-hidden="true" />
+          <span className="mono">DBMS Inspector</span>
+        </div>
+        <div className="inspector-actions">
+          <button
+            type="button"
+            className="inspector-mini-btn"
+            title="Toggle larger text size"
+            onClick={() => setProjectorFont((v) => !v)}
+          >
+            {projectorFont ? 'Aa−' : 'Aa+'}
+          </button>
+          <button
+            type="button"
+            className="inspector-mini-btn"
+            onClick={clearLogs}
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            className="inspector-mini-btn"
+            aria-label="Minimize DBMS Inspector"
+            title="Minimize"
+            onClick={() => setInspectorOpen(false)}
+          >
+            — Minimize
+          </button>
+        </div>
+      </div>
+
       <div className="tabs" role="tablist">
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'activity'}
-          onClick={() => setTab('activity')}
+          aria-selected={inspectorTab === 'activity'}
+          onClick={() => setInspectorTab('activity')}
         >
-          Database ({logs.length})
+          Live SQL ({logs.length})
         </button>
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'plan'}
-          onClick={() => setTab('plan')}
+          aria-selected={inspectorTab === 'plan'}
+          onClick={() => setInspectorTab('plan')}
         >
           Query plan
         </button>
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'demo'}
-          onClick={() => setTab('demo')}
+          aria-selected={inspectorTab === 'demo'}
+          onClick={() => setInspectorTab('demo')}
         >
-          Demo data
+          Demo tools
         </button>
       </div>
 
-      <div className="out" ref={outRef} style={{ fontSize: projectorFont ? '14px' : '12px', lineHeight: projectorFont ? 1.65 : 1.55 }}>
-        {tab === 'activity' && (
-          <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', paddingBottom: '6px', borderBottom: '1px solid var(--con-line)' }}>
-              <span className="dim" style={{ fontSize: '11px' }}>LIVE POSTGRESQL STREAM</span>
-              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  title="Toggle larger font for projector"
-                  onClick={() => setProjectorFont(v => !v)}
-                  style={{
-                    background: projectorFont ? 'var(--con-line)' : 'none',
-                    border: '1px solid var(--con-line)',
-                    color: 'var(--con-dim)',
-                    borderRadius: '6px',
-                    padding: '2px 8px',
-                    fontSize: '10px',
-                  }}
-                >
-                  {projectorFont ? 'Aa−' : 'Aa+'}
-                </button>
-                <button
-                  type="button"
-                  onClick={clearLogs}
-                  style={{
-                    background: 'none',
-                    border: '1px solid var(--con-line)',
-                    color: 'var(--con-dim)',
-                    borderRadius: '6px',
-                    padding: '2px 8px',
-                    fontSize: '10px',
-                  }}
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
-            {logs.length === 0 ? (
-              <p className="dim">
-                -- Every click you make runs real SQL here.<br />
-                -- Triggers and events show up as they fire.
+      <div
+        className="out"
+        ref={outRef}
+        style={{ fontSize: projectorFont ? '13.5px' : '11.5px', lineHeight: projectorFont ? 1.65 : 1.5 }}
+      >
+        {inspectorTab === 'activity' && (
+          logs.length === 0 ? (
+            <p className="dim">
+              -- Every portal action executes real PostgreSQL queries &amp; triggers here.
+            </p>
+          ) : (
+            logs.map((entry) => (
+              <p
+                key={entry.id}
+                className={entry.k}
+                title="Click to copy statement"
+                style={{ cursor: 'pointer', margin: 0 }}
+                onClick={() => handleCopy(entry.t, entry.id)}
+              >
+                {copiedId === entry.id ? '✓ Copied: ' : ''}
+                {entry.t}
               </p>
-            ) : (
-              logs.map((entry) => (
-                <p
-                  key={entry.id}
-                  className={entry.k}
-                  title="Click to copy statement"
-                  style={{ cursor: 'pointer', margin: '0' }}
-                  onClick={() => handleCopy(entry.t, entry.id)}
-                >
-                  {copiedId === entry.id ? '✓ Copied: ' : ''}
-                  {entry.t}
-                </p>
-              ))
-            )}
-          </>
+            ))
+          )
         )}
 
-        {tab === 'plan' && (
+        {inspectorTab === 'plan' && (
           <div className="plan">
             <p className="dim">
-              -- Live PostgreSQL row counts + before/after index comparison.<br />
-              -- Matches rubric item: Indexes &amp; EXPLAIN.
+              -- Compare full scan vs composite index (status, category_id).
             </p>
             <p className="sql">
               EXPLAIN ANALYZE SELECT * FROM complaint<br />
@@ -167,7 +224,7 @@ export default function DatabaseInspector({ tab, setTab }) {
                 <tr>
                   <th>type</th>
                   <th>key</th>
-                  <th>rows examined</th>
+                  <th>rows</th>
                   <th>time</th>
                 </tr>
               </thead>
@@ -191,9 +248,6 @@ export default function DatabaseInspector({ tab, setTab }) {
                 ? 'Full table scan: every row in complaint is read.'
                 : 'Composite index lookup: only matching rows are read.'}
             </p>
-            <p className="dim" style={{ fontSize: '11px' }}>
-              Note: At 50,000 rows, composite index (status, category_id) reduces scanned rows ~900×.
-            </p>
             <button
               type="button"
               className="btn sm"
@@ -209,11 +263,55 @@ export default function DatabaseInspector({ tab, setTab }) {
           </div>
         )}
 
-        {tab === 'demo' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <p className="dim" style={{ fontSize: '11px' }}>
-              -- Verified dummy accounts for judge demonstration (click to copy email):
-            </p>
+        {inspectorTab === 'demo' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div
+              style={{
+                border: '1px solid var(--con-line)',
+                borderRadius: '8px',
+                padding: '10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="evt" style={{ fontWeight: 600 }}>SLA &amp; Demo Controls</span>
+                <span className="dim" style={{ fontSize: '11px' }}>Clock: Day +{demoDayOffset}</span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="inspector-mini-btn"
+                  disabled={simBusy}
+                  onClick={handleAdvanceDay}
+                >
+                  + Advance 1 day
+                </button>
+                <button
+                  type="button"
+                  className="inspector-mini-btn"
+                  disabled={simBusy}
+                  onClick={handleResetDemo}
+                >
+                  Reset sample data
+                </button>
+                <button
+                  type="button"
+                  className="inspector-mini-btn"
+                  onClick={() => {
+                    navigate('/scenarios');
+                    setInspectorOpen(false);
+                  }}
+                >
+                  Demo scenarios →
+                </button>
+              </div>
+            </div>
+
+            <span className="dim" style={{ fontSize: '11px' }}>
+              -- Test accounts (click email to copy):
+            </span>
             {DEMO_CHEAT_SHEET.map((acc) => (
               <div
                 key={acc.email}
@@ -251,6 +349,6 @@ export default function DatabaseInspector({ tab, setTab }) {
           </div>
         )}
       </div>
-    </div>
+    </aside>
   );
 }

@@ -27,7 +27,9 @@ export default function Sidebar() {
   };
 
   const handleNewComplaint = async () => {
-    await switchWorkspaceRole('Student');
+    if (!session) {
+      await switchWorkspaceRole('Student');
+    }
     navigate('/workspace?new=1');
   };
 
@@ -55,7 +57,7 @@ export default function Sidebar() {
         </svg>
         <div>
           <b>Grievance Tracker</b>
-          <small>Schema Summit · TE 2026</small>
+          <small>Campus &amp; Hostel Support</small>
         </div>
       </NavLink>
 
@@ -80,18 +82,7 @@ export default function Sidebar() {
             <rect x="2" y="3" width="12" height="10" rx="1.5" />
             <path d="M6 3v10" />
           </svg>
-          Workspace
-        </button>
-
-        <button
-          type="button"
-          onClick={() => navigate('/scenarios')}
-          aria-current={isNavActive('/scenarios') ? 'page' : 'false'}
-        >
-          <svg viewBox="0 0 16 16">
-            <path d="M2.5 3.5h4.5a1.5 1.5 0 0 1 1 .4 1.5 1.5 0 0 1 1-.4h4.5v9H9a1.5 1.5 0 0 0-1 .5 1.5 1.5 0 0 0-1-.5H2.5z" />
-          </svg>
-          Scenarios
+          Complaints
         </button>
 
         <button
@@ -103,7 +94,7 @@ export default function Sidebar() {
             <circle cx="8" cy="8" r="5.5" />
             <path d="M8 5v3.2l2 1.3" />
           </svg>
-          Audit log
+          Activity log
         </button>
 
         <button
@@ -114,7 +105,7 @@ export default function Sidebar() {
           <svg viewBox="0 0 16 16">
             <path d="M2.5 13V9M6.5 13V5M10.5 13V7M14.5 13V3" />
           </svg>
-          Insights
+          Analytics
         </button>
       </nav>
 

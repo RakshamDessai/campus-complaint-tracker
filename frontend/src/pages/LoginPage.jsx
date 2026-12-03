@@ -144,10 +144,10 @@ export default function LoginPage({ defaultMode = 'student' }) {
     <div style={{ maxWidth: '760px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
       <div className="ws-head" style={{ marginBottom: 0 }}>
         <div>
-          <span className="eyebrow">Authentication · Bcrypt + JWT</span>
-          <h2 className="title">Portal access</h2>
+          <span className="eyebrow">Account access</span>
+          <h2 className="title">Portal sign in</h2>
           <p className="lede">
-            Sign in with real database credentials, register a new student resident, or use a quick demo account.
+            Sign in with your campus account, register as a new student resident, or try a demo account.
           </p>
         </div>
 
@@ -157,14 +157,14 @@ export default function LoginPage({ defaultMode = 'student' }) {
             aria-pressed={mode === 'student'}
             onClick={() => { setMode('student'); setError(''); }}
           >
-            Student Login
+            Student Sign In
           </button>
           <button
             type="button"
             aria-pressed={mode === 'register'}
             onClick={() => { setMode('register'); setError(''); }}
           >
-            New Student Register
+            Create Student Account
           </button>
           <button
             type="button"
@@ -264,12 +264,12 @@ export default function LoginPage({ defaultMode = 'student' }) {
                 </div>
 
                 <div>
-                  <label className="tag" style={{ marginBottom: '5px' }}>Phone Number (student_phone table)</label>
+                  <label className="tag" style={{ marginBottom: '5px' }}>Phone Number (Optional)</label>
                   <input
                     className="edt"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="Optional 10-digit mobile"
+                    placeholder="10-digit mobile number"
                   />
                 </div>
               </>
@@ -311,7 +311,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
               </div>
               {mode === 'register' && (
                 <span style={{ fontSize: '12px', color: 'var(--muted)', display: 'block', marginTop: '4px' }}>
-                  Minimum 6 characters · hashed with 10-round bcrypt before INSERT.
+                  Minimum 6 characters required.
                 </span>
               )}
             </div>
@@ -349,9 +349,9 @@ export default function LoginPage({ defaultMode = 'student' }) {
 
         {/* Right: Quick 1-Click Demo Credentials */}
         <div className="panel" style={{ padding: '18px', background: 'var(--paper)' }}>
-          <span className="eyebrow">1-Click Fill · Seeded Accounts</span>
+          <span className="eyebrow">Quick demo login</span>
           <p style={{ fontSize: '13px', color: 'var(--muted)', margin: '6px 0 12px' }}>
-            Click any role below to fill verified credentials, then press Sign in.
+            Pick any campus role below to pre-fill credentials, then click Sign in.
           </p>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

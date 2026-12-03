@@ -39,10 +39,10 @@ export default function AuditLogPage() {
     <>
       <div className="ws-head" style={{ marginBottom: '18px' }}>
         <div>
-          <span className="eyebrow">Audit log</span>
-          <h2 className="title">Every change, written by a trigger</h2>
+          <span className="eyebrow">Activity log</span>
+          <h2 className="title">Complaint status history</h2>
           <p className="lede">
-            One row in <span className="mono">status_history</span> for each status transition. The application cannot skip it.
+            Complete chronological record of every ticket filing, technician assignment, escalation, and resolution.
           </p>
         </div>
 
@@ -76,7 +76,7 @@ export default function AuditLogPage() {
             {loading && rows.length === 0 ? (
               <tr>
                 <td colSpan={6} style={{ color: 'var(--muted)', padding: '24px' }}>
-                  Loading immutable status_history records from PostgreSQL...
+                  Loading complaint activity history...
                 </td>
               </tr>
             ) : filtered.length === 0 ? (
