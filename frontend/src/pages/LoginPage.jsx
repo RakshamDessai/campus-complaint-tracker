@@ -1,0 +1,349 @@
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { studentSignIn, studentSignUp, staffSignIn } from '../lib/auth';
+import { apiRequest } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+
+const DEFAULT_HOSTELS = [
+  { hostel_id: 1, hostel_name: 'Mandovi Boys Hostel' },
+  { hostel_id: 2, hostel_name: 'Zuari Boys Hostel' },
+  { hostel_id: 3, hostel_name: 'Chapora Girls Hostel' },
+];
+
+const QUICK_ACCOUNTS = [
+  { mode: 'student', label: 'Student · Raksham Dessai', email: 'raksham.dessai@campus.edu', pass: 'password123', sub: 'Room A-204' },
+  { mode: 'student', label: 'Student · Chirag S.', email: 'simepurushkarchirag84@gmail.com', pass: 'password123', sub: 'Room A-21' },
+  { mode: 'staff', label: 'Warden · Sunita Borkar', email: 'sunita.borkar@campus.edu', pass: 'admin123', sub: 'Mandovi Hostel' },
+  { mode: 'staff', label: 'Staff · Anil Pai', email: 'anil.pai@campus.edu', pass: 'admin123', sub: 'Electrician' },
+  { mode: 'staff', label: 'Admin · Rajesh Gawas', email: 'rajesh.gawas@campus.edu', pass: 'admin123', sub: 'System Admin' },
+];
+
+export default function LoginPage({ defaultMode = 'student' }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { loginUser } = useAuth();
+  const { toast } = useToast();
+
+  const initialMode = location.pathname === '/staff-login' ? 'staff' : defaultMode;
+  const [mode, setMode] = useState(initialMode); // 'student' | 'register' | 'staff'
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [roomNo, setRoomNo] = useState('');
+  const [phone, setPhone] = useState('');
+  const [hostelId, setHostelId] = useState('1');
+  const [hostels, setHostels] = useState(DEFAULT_HOSTELS);
+
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [slowWake, setSlowWake] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (location.pathname === '/staff-login') {
+      setMode('staff');
+    }
+  }, [location.pathname]);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest('/lookups', 'GET', null, { silent: true })
+      .then((res) => {
+        if (!active) return;
+        if (res?.hostels?.length > 0) {
+          setHostels(res.hostels);
+          setHostelId(String(res.hostels[0].hostel_id));
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const fillDemo = (acc) => {
+    setMode(acc.mode);
+    setEmail(acc.email);
+    setPassword(acc.pass);
+    setError('');
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    setSlowWake(false);
+
+    const wakeTimer = setTimeout(() => setSlowWake(true), 3500);
+
+    try {
+      const cleanEmail = email.trim();
+      const cleanPass = password.trim();
+
+      if (mode === 'register') {
+        if (!firstName.trim() || !lastName.trim() || !roomNo.trim() || !cleanEmail || !cleanPass) {
+          setError('Please fill in all required registration fields.');
+          return;
+        }
+        if (cleanPass.length < 6) {
+          setError('Password must be at least 6 characters long.');
+          return;
+        }
+        const res = await studentSignUp({
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          email: cleanEmail,
+          roomNo: roomNo.trim(),
+          hostelId: parseInt(hostelId, 10) || 1,
+          phone: phone.trim(),
+          password: cleanPass,
+        });
+        if (res.error) {
+          setError(res.error.message || 'Registration failed.');
+          return;
+        }
+        loginUser(res.session.token, res.profile, 'Student');
+        toast.success(`Registered ${res.profile.first_name} ${res.profile.last_name} and signed in!`);
+        navigate('/workspace');
+      } else if (mode === 'staff') {
+        if (!cleanEmail || !cleanPass) {
+          setError('Please enter your official email (or Staff ID) and password.');
+          return;
+        }
+        const res = await staffSignIn(cleanEmail, cleanPass);
+        if (res.error) {
+          setError(res.error.message || 'Authentication failed.');
+          return;
+        }
+        loginUser(res.session.token, res.profile, res.role);
+        toast.success(`Signed in as ${res.profile.first_name} ${res.profile.last_name} (${res.role})`);
+        navigate('/workspace');
+      } else {
+        if (!cleanEmail || !cleanPass) {
+          setError('Please enter your campus email and password.');
+          return;
+        }
+        const res = await studentSignIn(cleanEmail, cleanPass);
+        if (res.error) {
+          setError(res.error.message || 'Invalid credentials.');
+          return;
+        }
+        loginUser(res.session.token, res.profile, 'Student');
+        toast.success(`Welcome back, ${res.profile.first_name} ${res.profile.last_name}!`);
+        navigate('/workspace');
+      }
+    } finally {
+      clearTimeout(wakeTimer);
+      setLoading(false);
+      setSlowWake(false);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: '760px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      <div className="ws-head" style={{ marginBottom: 0 }}>
+        <div>
+          <span className="eyebrow">Authentication · Bcrypt + JWT</span>
+          <h2 className="title">Portal access</h2>
+          <p className="lede">
+            Sign in with real database credentials, register a new student resident, or use a quick demo account.
+          </p>
+        </div>
+
+        <div className="roles" role="tablist" aria-label="Auth Mode">
+          <button
+            type="button"
+            aria-pressed={mode === 'student'}
+            onClick={() => { setMode('student'); setError(''); }}
+          >
+            Student Login
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'register'}
+            onClick={() => { setMode('register'); setError(''); }}
+          >
+            New Student Register
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'staff'}
+            onClick={() => { setMode('staff'); setError(''); }}
+          >
+            Staff / Warden / Admin
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '18px', alignItems: 'start' }}>
+        {/* Left: Form Panel */}
+        <div className="panel" style={{ padding: '20px' }}>
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {mode === 'register' && (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label className="tag" style={{ marginBottom: '5px' }}>First Name *</label>
+                    <input
+                      className="edt"
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      placeholder="e.g. Aarav"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="tag" style={{ marginBottom: '5px' }}>Last Name *</label>
+                    <input
+                      className="edt"
+                      value={lastName}
+                      onChange={(e) => setLastName(e.target.value)}
+                      placeholder="e.g. Gaonkar"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label className="tag" style={{ marginBottom: '5px' }}>Hostel *</label>
+                    <select className="edt" value={hostelId} onChange={(e) => setHostelId(e.target.value)}>
+                      {hostels.map((h) => (
+                        <option key={h.hostel_id} value={h.hostel_id}>{h.hostel_name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="tag" style={{ marginBottom: '5px' }}>Room No *</label>
+                    <input
+                      className="edt"
+                      value={roomNo}
+                      onChange={(e) => setRoomNo(e.target.value)}
+                      placeholder="e.g. A-204"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="tag" style={{ marginBottom: '5px' }}>Phone Number (student_phone table)</label>
+                  <input
+                    className="edt"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="Optional 10-digit mobile"
+                  />
+                </div>
+              </>
+            )}
+
+            <div>
+              <label className="tag" style={{ marginBottom: '5px' }}>
+                {mode === 'staff' ? 'Official Email or Staff ID *' : 'Campus Email *'}
+              </label>
+              <input
+                className="edt"
+                type={mode === 'staff' ? 'text' : 'email'}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder={mode === 'staff' ? 'anil.pai@campus.edu or anil.pai or 5' : 'you@campus.edu'}
+                required
+              />
+            </div>
+
+            <div>
+              <label className="tag" style={{ marginBottom: '5px' }}>Password *</label>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <input
+                  className="edt"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  required
+                />
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setShowPassword((v) => !v)}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  {showPassword ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              {mode === 'register' && (
+                <span style={{ fontSize: '12px', color: 'var(--muted)', display: 'block', marginTop: '4px' }}>
+                  Minimum 6 characters · hashed with 10-round bcrypt before INSERT.
+                </span>
+              )}
+            </div>
+
+            {error && (
+              <div
+                style={{
+                  background: 'var(--st-esc-bg)',
+                  color: 'var(--st-esc)',
+                  borderRadius: '8px',
+                  padding: '9px 12px',
+                  fontSize: '13px',
+                  fontWeight: 500,
+                }}
+              >
+                {error}
+              </div>
+            )}
+
+            {slowWake && loading && (
+              <p style={{ fontSize: '12px', color: 'var(--muted)' }}>
+                Waking cloud database server on Render (may take 10–20s on first load)...
+              </p>
+            )}
+
+            <button type="submit" className="btn primary" disabled={loading} style={{ marginTop: '4px' }}>
+              {loading
+                ? 'Authenticating...'
+                : mode === 'register'
+                  ? 'Create account & open workspace →'
+                  : 'Sign in to workspace →'}
+            </button>
+          </form>
+        </div>
+
+        {/* Right: Quick 1-Click Demo Credentials */}
+        <div className="panel" style={{ padding: '18px', background: 'var(--paper)' }}>
+          <span className="eyebrow">1-Click Fill · Seeded Accounts</span>
+          <p style={{ fontSize: '13px', color: 'var(--muted)', margin: '6px 0 12px' }}>
+            Click any role below to fill verified credentials, then press Sign in.
+          </p>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {QUICK_ACCOUNTS.map((acc) => (
+              <button
+                key={acc.email}
+                type="button"
+                className="btn sm"
+                onClick={() => fillDemo(acc)}
+                style={{
+                  justifyContent: 'space-between',
+                  textAlign: 'left',
+                  padding: '9px 12px',
+                }}
+              >
+                <span>
+                  <strong style={{ display: 'block', fontSize: '13px' }}>{acc.label}</strong>
+                  <span className="mono" style={{ fontSize: '11px', color: 'var(--muted)' }}>
+                    {acc.email} · {acc.sub}
+                  </span>
+                </span>
+                <span className="mono" style={{ fontSize: '11px', color: 'var(--accent)' }}>
+                  {acc.pass}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

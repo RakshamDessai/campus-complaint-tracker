@@ -5,16 +5,16 @@ const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [session, setSession]   = useState(null);
-  const [user, setUser]         = useState(null);     // { email }
-  const [profile, setProfile]   = useState(null);     // student or staff row
-  const [role, setRole]         = useState(null);     // 'Student'|'Staff'|'Warden'|'Admin'
+  const [user, setUser]         = useState(null);
+  const [profile, setProfile]   = useState(null);
+  const [role, setRole]         = useState(null);
   const [loading, setLoading]   = useState(true);
 
   async function checkAuth() {
     setLoading(true);
     try {
       const result = await getSession();
-      if (result && result.session) {
+      if (result && result.session && result.user) {
         setSession(result.session);
         setUser(result.user);
         setProfile(result.user);
