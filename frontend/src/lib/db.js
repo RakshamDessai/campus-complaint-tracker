@@ -1,9 +1,22 @@
 import { apiRequest } from './api';
 
+export function parseStructuredDescription(rawDesc = '') {
+  const str = String(rawDesc || '');
+  const match = str.match(/^\[([^\]]+)\]\s*(.*)$/);
+  if (!match) {
+    return { locationTag: '', cleanText: str };
+  }
+  return {
+    locationTag: match[1].trim(),
+    cleanText: (match[2] || str).trim(),
+  };
+}
+
 export function normalizeComplaint(c) {
   if (!c || typeof c !== 'object') return c;
   const id = c.complaint_id ?? c.Complaint_ID;
   const desc = c.description ?? c.Title ?? c.subject ?? '';
+  const { locationTag, cleanText } = parseStructuredDescription(desc);
   let status = c.status ?? c.Status ?? 'Open';
   if (status === 'Logged') status = 'Open';
   const studentName = c.student_name ?? c.Student_Name ?? (c.student ? `${c.student.first_name} ${c.student.last_name}` : '');
@@ -20,6 +33,8 @@ export function normalizeComplaint(c) {
     ...c,
     complaint_id: id,
     description: desc,
+    locationTag,
+    cleanText,
     status,
     student_name: studentName,
     student_email: studentEmail,
@@ -60,8 +75,8 @@ export async function getComplaints({ limit = 150, offset = 0, status = '', sile
   };
 }
 
-export async function fileComplaint({ description, categoryId, studentId }) {
-  const data = await apiRequest('/complaints', 'POST', { description, categoryId, studentId });
+export async function fileComplaint(payload) {
+  const data = await apiRequest('/complaints', 'POST', payload);
   return {
     complaint: normalizeComplaint(data.complaint),
     sql: data.sql,
@@ -95,8 +110,8 @@ export async function resetDemoState() {
   return apiRequest('/demo/reset', 'POST');
 }
 
-export async function runExplainPlan(createIndex) {
-  return apiRequest('/inspector/explain', 'POST', { createIndex });
+export async function runExplainPlan(createIndex, preset = 'status_cat') {
+  return apiRequest('/inspector/explain', 'POST', { createIndex, preset });
 }
 
 export async function submitFeedbackRating(complaintId, rating, comments) {
@@ -123,4 +138,43 @@ export async function getNotifications() {
 
 export async function markNotificationsRead() {
   return apiRequest('/notifications/read', 'PATCH', null, { silent: true });
+}
+
+export async function getStaffWorkHistory() {
+  const data = await apiRequest('/staff/work-history', 'GET');
+  return (data.history || []).map(normalizeComplaint);
+}
+
+export async function getAnalyticsMatrices() {
+  return apiRequest('/analytics/matrices', 'GET', null, { silent: true });
+}
+
+export async function getAdminDirectory() {
+  return apiRequest('/admin/directory', 'GET', null, { silent: true });
+}
+
+export async function toggleStaffDutyStatus(staffId, isAvailable) {
+  return apiRequest(`/staff/${staffId}/availability`, 'PATCH', { isAvailable });
+}
+
+export async function getInspectorOverview() {
+  return apiRequest('/inspector/overview', 'GET', null, { silent: true });
+}
+
+export async function getInspectorTableRows(tableName, { limit = 25, offset = 0, sortBy = '', sortDir = 'asc' } = {}) {
+  const qs = [`limit=${limit}`, `offset=${offset}`, `sortDir=${sortDir}`];
+  if (sortBy) qs.push(`sortBy=${encodeURIComponent(sortBy)}`);
+  return apiRequest(`/inspector/table/${encodeURIComponent(tableName)}?${qs.join('&')}`, 'GET', null, { silent: true });
+}
+
+export async function runSqlPlayground(payload) {
+  return apiRequest('/inspector/playground', 'POST', payload);
+}
+
+export async function runTransactionLab(mode = 'rollback') {
+  return apiRequest('/inspector/transaction-lab', 'POST', { mode });
+}
+
+export async function runRbacAccessTest(role, resource) {
+  return apiRequest('/inspector/test-access', 'POST', { role, resource });
 }

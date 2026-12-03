@@ -72,15 +72,53 @@ const ALLOWED_TRANSITIONS = {
 };
 
 const INSPECTOR_LOG = [];
+const STAFF_DUTY_STATUS = new Map(); // staff_id -> boolean (Admin-controlled duty availability)
+const inspectorState = {
+  triggers: [],
+  diffs: [],
+};
 let demoDayOffset = 0;
 let simulatedIndexActive = false;
+
+function redactSqlText(text = '') {
+  return String(text || '')
+    .replace(/password_hash/gi, '[REDACTED_COL]')
+    .replace(/'\[BCRYPT_HASH\]'/g, "'[REDACTED]'");
+}
+
+function recordTriggerEvent({ trigger, event, table, before = null, after = null, detail = '' }) {
+  inspectorState.triggers.unshift({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    trigger,
+    event,
+    table,
+    before,
+    after,
+    detail,
+    ts: new Date().toISOString(),
+  });
+  if (inspectorState.triggers.length > 50) inspectorState.triggers.length = 50;
+}
+
+function recordDataDiff({ complaintId, actor, endpoint, changes = [] }) {
+  inspectorState.diffs.unshift({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    complaintId,
+    actor,
+    endpoint,
+    changes,
+    ts: new Date().toISOString(),
+  });
+  if (inspectorState.diffs.length > 50) inspectorState.diffs.length = 50;
+}
 
 function pushInspectorEvents(events = []) {
   const nowStr = new Date().toLocaleTimeString('en-US', { hour12: false });
   const stamped = events.map((ev, i) => ({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${i}`,
     k: ev.k || 'sql',
-    t: ev.t,
+    t: redactSqlText(ev.t),
+    source: ev.source || 'LIVE',
     ts: nowStr,
   }));
   INSPECTOR_LOG.push(...stamped);
@@ -218,6 +256,8 @@ function enrichStaffList(staffRows = [], workloadRows = [], includeEmail = true)
       department: s.department,
       role,
       Role: role,
+      is_available: STAFF_DUTY_STATUS.get(s.staff_id) !== false,
+      isAvailable: STAFF_DUTY_STATUS.get(s.staff_id) !== false,
       active_assignments: wl.active_assignments,
       total_assignments: wl.total_assignments,
     };
@@ -226,6 +266,8 @@ function enrichStaffList(staffRows = [], workloadRows = [], includeEmail = true)
   });
 }
 
+const { registerInspectorAndDirectoryRoutes } = require('./inspectorRoutes');
+
 // ─────────────────────────────────────────────────────────────────────────
 // 0. ROOT ROUTE & 1. HEALTH CHECK
 // ─────────────────────────────────────────────────────────────────────────
@@ -233,7 +275,7 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     message: 'Campus Complaint Tracker Backend API is running',
-    version: '2.1.0',
+    version: '2.2.0',
     endpoints: {
       health: '/api/health',
       lookups: '/api/lookups',
@@ -610,15 +652,21 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
   try {
     const { id, role } = req.user;
     if (role === 'Student') {
-      const { data: student, error } = await supabase.from('student')
-        .select('student_id, first_name, last_name, email, room_no, hostel_id, hostel:hostel_id(hostel_id, hostel_name)')
-        .eq('student_id', id).maybeSingle();
+      const [{ data: student, error }, { data: phoneRows }, { data: summaryRow }] = await Promise.all([
+        supabase.from('student')
+          .select('student_id, first_name, last_name, email, room_no, hostel_id, hostel:hostel_id(hostel_id, hostel_name)')
+          .eq('student_id', id).maybeSingle(),
+        supabase.from('student_phone').select('phone_number').eq('student_id', id),
+        supabase.from('v_student_summary').select('*').eq('student_id', id).maybeSingle(),
+      ]);
       if (error || !student) return res.status(404).json({ error: 'Student account not found' });
+      student.phones = (phoneRows || []).map((p) => p.phone_number);
+      student.summary = summaryRow || null;
       const sql = `SELECT s.*, h.hostel_name FROM student s JOIN hostel h ON h.hostel_id = s.hostel_id WHERE s.student_id = ${id};`;
       return res.json({ user: student, role: 'Student', sql });
     } else {
       const { data: staff, error } = await supabase.from('staff')
-        .select('staff_id, first_name, last_name, designation, email, department:dept_id(dept_id, dept_name)')
+        .select('staff_id, first_name, last_name, designation, email, dept_id, department:dept_id(dept_id, dept_name)')
         .eq('staff_id', id).maybeSingle();
       if (error || !staff) return res.status(404).json({ error: 'Staff account not found' });
       const hostelRow = await getWardenHostelId(id);
@@ -626,6 +674,7 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
         staff.hostel_id = hostelRow.hostel_id;
         staff.hostel_name = hostelRow.hostel_name;
       }
+      staff.is_available = STAFF_DUTY_STATUS.get(id) !== false;
       const sql = `SELECT st.*, d.dept_name, h.hostel_name FROM staff st LEFT JOIN department d ON d.dept_id = st.dept_id LEFT JOIN hostel h ON h.warden_id = st.staff_id WHERE st.staff_id = ${id};`;
       return res.json({ user: staff, role, sql });
     }
@@ -738,19 +787,48 @@ app.get('/api/complaints', requireAuth, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// 8. COMPLAINTS — FILE NEW (Students for self; Admin optionally for a student)
+// 8. COMPLAINTS — FILE NEW (Students ONLY; campus-wide locations supported)
 // ─────────────────────────────────────────────────────────────────────────
-app.post('/api/complaints', requireAuth, requireRoles('Student', 'Admin'), async (req, res) => {
-  const { description, categoryId } = req.body;
-  const studentId = req.user.role === 'Student' ? req.user.id : (parseInt(req.body.studentId, 10) || 1);
+app.post('/api/complaints', requireAuth, requireRoles('Student'), async (req, res) => {
+  const {
+    description,
+    categoryId,
+    title,
+    locationType,
+    building,
+    floor,
+    roomNo,
+    issueAt,
+    attachmentName,
+  } = req.body || {};
+  const studentId = req.user.id;
   const catId = parseInt(categoryId, 10);
 
-  const cleanDesc = description ? String(description).trim() : '';
-  if (cleanDesc.length < 5 || cleanDesc.length > 500 || isNaN(catId)) {
-    return res.status(400).json({ error: 'Complaint description must be 5–500 characters and include a valid category.' });
+  const rawBody = description ? String(description).trim() : '';
+  const rawTitle = title ? String(title).trim() : '';
+
+  // Compose compact human-readable description including campus-wide location metadata
+  let finalDesc = rawBody;
+  if (rawTitle || locationType || building || floor || roomNo || issueAt || attachmentName) {
+    const locParts = [locationType, building, floor ? `Floor ${floor}` : '', roomNo ? `Room ${roomNo}` : '']
+      .map((s) => (s || '').trim())
+      .filter(Boolean);
+    const metaTag = locParts.length > 0 ? `[${locParts.join(' · ')}] ` : '';
+    const timeTag = issueAt ? ` (${issueAt})` : '';
+    const fileTag = attachmentName ? ` [Ref: ${String(attachmentName).slice(0, 40)}]` : '';
+    const headline = rawTitle ? `${rawTitle} — ` : '';
+    finalDesc = `${metaTag}${headline}${rawBody}${timeTag}${fileTag}`.trim();
   }
 
-  const insertSql = `INSERT INTO complaint (description, student_id, category_id, status) VALUES ('${cleanDesc.replace(/'/g, "''")}', ${studentId}, ${catId}, 'Open') RETURNING *;`;
+  if (finalDesc.length > 500) {
+    finalDesc = finalDesc.slice(0, 497) + '...';
+  }
+
+  if (rawBody.length < 5 || isNaN(catId)) {
+    return res.status(400).json({ error: 'Complaint description must be at least 5 characters and include a valid category.' });
+  }
+
+  const insertSql = `INSERT INTO complaint (description, student_id, category_id, status) VALUES ('${finalDesc.replace(/'/g, "''")}', ${studentId}, ${catId}, 'Open') RETURNING *;`;
   logQuery('FILE_COMPLAINT', insertSql);
 
   try {
@@ -763,7 +841,7 @@ app.post('/api/complaints', requireAuth, requireRoles('Student', 'Admin'), async
     if (!studentInfo) return res.status(404).json({ error: 'Student account not found.' });
 
     const { data: newComplaint, error } = await supabase.from('complaint')
-      .insert({ description: cleanDesc, student_id: studentId, category_id: catId, status: 'Open' })
+      .insert({ description: finalDesc, student_id: studentId, category_id: catId, status: 'Open' })
       .select().single();
     if (error) throw error;
 
@@ -772,19 +850,33 @@ app.post('/api/complaints', requireAuth, requireRoles('Student', 'Admin'), async
       supabase.from('status_history').select('*').eq('complaint_id', newComplaint.complaint_id).order('history_num', { ascending: true }),
     ]);
 
-    // Notify hostel warden
     if (studentInfo.hostel?.warden_id) {
       const { data: wardenStaff } = await supabase.from('staff')
         .select('email').eq('staff_id', studentInfo.hostel.warden_id).maybeSingle();
       if (wardenStaff?.email) {
         await createNotifications([{
           user_email: wardenStaff.email,
-          message: `New #${newComplaint.complaint_id} (${cat.category_name}) filed by ${studentInfo.first_name} (${studentInfo.room_no}).`,
+          message: `New #${newComplaint.complaint_id} (${cat.category_name}) filed by ${studentInfo.first_name} (${locationType || studentInfo.room_no}).`,
         }]);
       }
     }
 
     const slaDays = cat.sla_days || 2;
+    recordTriggerEvent({
+      trigger: 'trg_complaint_status_log',
+      event: 'AFTER INSERT',
+      table: 'complaint → status_history',
+      before: null,
+      after: { complaint_id: newComplaint.complaint_id, status: 'Open' },
+      detail: `Created initial history row #1 for #${newComplaint.complaint_id}`,
+    });
+    recordDataDiff({
+      complaintId: newComplaint.complaint_id,
+      actor: req.user.name,
+      endpoint: 'POST /api/complaints',
+      changes: [{ field: 'status', before: '—', after: 'Open' }],
+    });
+
     const inspectorEvents = pushInspectorEvents([
       { k: 'sql', t: insertSql },
       { k: 'trig', t: `AFTER INSERT trg_complaint_status_log → sla_due = CURRENT_DATE + ${slaDays} days; row #1 logged in status_history.` },
@@ -953,6 +1045,21 @@ app.patch('/api/complaints/:id/status', requireAuth, requireRoles('Staff', 'Ward
       }]);
     }
 
+    recordTriggerEvent({
+      trigger: 'trg_complaint_status_log',
+      event: 'AFTER UPDATE OF status',
+      table: 'complaint → status_history',
+      before: { complaint_id: complaintId, status: fromStatus },
+      after: { complaint_id: complaintId, status: targetStatus },
+      detail: cleanRemarks || `Transitioned ${fromStatus} → ${targetStatus}`,
+    });
+    recordDataDiff({
+      complaintId,
+      actor: actorLabel,
+      endpoint: `PATCH /api/complaints/${complaintId}/status`,
+      changes: [{ field: 'status', before: fromStatus, after: targetStatus }],
+    });
+
     const inspectorEvents = pushInspectorEvents([
       { k: 'sql', t: updateSql },
       { k: 'trig', t: `BEFORE UPDATE trg_status_guard ${fromStatus} → ${targetStatus} (VALID)` },
@@ -1008,10 +1115,12 @@ app.post('/api/complaints/:id/assign', requireAuth, requireRoles('Warden', 'Admi
         .select('*')
         .order('active_assignments', { ascending: true });
 
-      const candidates = (workloads || []).filter((w) =>
+      const allTechs = (workloads || []).filter((w) =>
         w.designation !== 'Admin' &&
         !(w.designation || '').toLowerCase().includes('warden')
       );
+      const onDutyTechs = allTechs.filter((w) => STAFF_DUTY_STATUS.get(w.staff_id) !== false);
+      const candidates = onDutyTechs.length > 0 ? onDutyTechs : allTechs;
 
       const deptMatch = candidates.filter((w) => w.dept_id === comp.dept_id);
       selectedStaff = deptMatch[0] || candidates[0];
@@ -1105,6 +1214,24 @@ app.post('/api/complaints/:id/assign', requireAuth, requireRoles('Warden', 'Admi
       staffEmail ? { user_email: staffEmail, message: `You were assigned ticket #${complaintId} (${comp.category_name}).` } : null,
       comp.student_email ? { user_email: comp.student_email, message: `${selectedStaff.staff_name} was assigned to your ticket #${complaintId}.` } : null,
     ]);
+
+    recordTriggerEvent({
+      trigger: 'trg_assignment_sets_status',
+      event: 'AFTER INSERT',
+      table: 'staff_assignment → complaint',
+      before: { complaint_id: complaintId, status: fromStatus },
+      after: { complaint_id: complaintId, status: fromStatus === 'Open' || fromStatus === 'Escalated' ? 'Assigned' : fromStatus, staff: selectedStaff.staff_name },
+      detail: `Assigned to ${selectedStaff.staff_name}`,
+    });
+    recordDataDiff({
+      complaintId,
+      actor: actorName,
+      endpoint: `POST /api/complaints/${complaintId}/assign`,
+      changes: [
+        { field: 'assigned_staff', before: 'Unassigned', after: selectedStaff.staff_name },
+        ...(fromStatus === 'Open' || fromStatus === 'Escalated' ? [{ field: 'status', before: fromStatus, after: 'Assigned' }] : []),
+      ],
+    });
 
     events.push({ k: 'trig', t: `AFTER UPDATE trg_audit → INSERT INTO status_history (#${complaintId}, '${selectedStaff.staff_name}')` });
     events.push({ k: 'sql', t: 'COMMIT;' });
@@ -1591,44 +1718,100 @@ app.post('/api/inspector/clear', requireAuth, requireRoles('Admin'), (req, res) 
   res.json({ message: 'Inspector log cleared', logs: [] });
 });
 
+const EXPLAIN_PRESETS = {
+  status: {
+    label: 'Complaint search by status',
+    table: 'complaint',
+    indexName: 'idx_complaint_status',
+    columns: '(status)',
+    sql: `EXPLAIN ANALYZE SELECT * FROM complaint WHERE status = 'Open';`,
+    query: (sb) => sb.from('complaint').select('complaint_id').eq('status', 'Open'),
+  },
+  category: {
+    label: 'Complaint search by category',
+    table: 'complaint',
+    indexName: 'idx_complaint_category',
+    columns: '(category_id)',
+    sql: `EXPLAIN ANALYZE SELECT * FROM complaint WHERE category_id = 1;`,
+    query: (sb) => sb.from('complaint').select('complaint_id').eq('category_id', 1),
+  },
+  status_cat: {
+    label: 'Complaint search by status and category',
+    table: 'complaint',
+    indexName: 'idx_complaint_status_cat',
+    columns: '(status, category_id)',
+    sql: `EXPLAIN ANALYZE SELECT * FROM complaint WHERE status = 'Open' AND category_id = 3;`,
+    query: (sb) => sb.from('complaint').select('complaint_id').eq('status', 'Open').eq('category_id', 3),
+  },
+  staff_assign: {
+    label: 'Staff assignment lookup',
+    table: 'staff_assignment',
+    indexName: 'idx_assignment_staff',
+    columns: '(staff_id)',
+    sql: `EXPLAIN ANALYZE SELECT * FROM staff_assignment WHERE staff_id = 5 AND unassigned_at IS NULL;`,
+    query: (sb) => sb.from('staff_assignment').select('assignment_id').eq('staff_id', 5).is('unassigned_at', null),
+  },
+  student_hist: {
+    label: 'Student complaint history',
+    table: 'complaint',
+    indexName: 'idx_complaint_student',
+    columns: '(student_id, created_at DESC)',
+    sql: `EXPLAIN ANALYZE SELECT * FROM complaint WHERE student_id = 1 ORDER BY created_at DESC;`,
+    query: (sb) => sb.from('complaint').select('complaint_id').eq('student_id', 1).order('created_at', { ascending: false }),
+  },
+};
+
 app.post('/api/inspector/explain', requireAuth, requireRoles('Admin'), async (req, res) => {
-  const { createIndex } = req.body || {};
+  const { createIndex, preset: rawPreset } = req.body || {};
+  const presetKey = EXPLAIN_PRESETS[rawPreset] ? rawPreset : 'status_cat';
+  const preset = EXPLAIN_PRESETS[presetKey];
+
   if (typeof createIndex === 'boolean') {
     simulatedIndexActive = createIndex;
-  } else {
+  } else if (rawPreset === undefined) {
     simulatedIndexActive = !simulatedIndexActive;
   }
 
   const startMs = performance.now();
   const [{ count: totalCount }, { data: matching }] = await Promise.all([
-    supabase.from('complaint').select('complaint_id', { count: 'exact', head: true }),
-    supabase.from('complaint').select('complaint_id').eq('status', 'Open').eq('category_id', 3),
+    supabase.from(preset.table).select('*', { count: 'exact', head: true }),
+    preset.query(supabase),
   ]);
   const queryMs = Math.max(1, Math.round((performance.now() - startMs) * 10) / 10);
 
   const ddl = simulatedIndexActive
-    ? `CREATE INDEX idx_complaint_status_cat ON complaint (status, category_id);`
-    : `DROP INDEX IF EXISTS idx_complaint_status_cat;`;
-  const explainSql = `EXPLAIN ANALYZE SELECT * FROM complaint WHERE status = 'Open' AND category_id = 3;`;
+    ? `CREATE INDEX IF NOT EXISTS ${preset.indexName} ON ${preset.table} ${preset.columns};`
+    : `DROP INDEX IF EXISTS ${preset.indexName};`;
+
+  const totalRows = totalCount ?? 0;
+  const matchedRows = (matching || []).length;
+  const actualScanNote = totalRows < 100
+    ? (simulatedIndexActive
+        ? `PostgreSQL Planner Note: Table has ${totalRows} rows; small tables often prefer Seq Scan even with ${preset.indexName} (${matchedRows} matched in ${queryMs}ms).`
+        : `Seq Scan on ${preset.table}: ${totalRows} rows scanned, ${matchedRows} returned (${queryMs}ms).`)
+    : (simulatedIndexActive
+        ? `Index Scan using ${preset.indexName}: ${matchedRows} of ${totalRows} rows (${queryMs}ms).`
+        : `Seq Scan on ${preset.table}: ${totalRows} rows scanned (${queryMs}ms).`);
 
   const inspectorEvents = pushInspectorEvents([
     { k: 'sql', t: ddl },
-    { k: 'sql', t: explainSql },
-    {
-      k: simulatedIndexActive ? 'ok' : 'evt',
-      t: simulatedIndexActive
-        ? `Plan: Bitmap Index Scan on idx_complaint_status_cat → rows=${matching?.length || 1} (of ${totalCount || 30})`
-        : `Plan: Seq Scan on complaint → scanning all ${totalCount || 30} rows (no composite index)`,
-    },
+    { k: 'sql', t: preset.sql },
+    { k: simulatedIndexActive ? 'ok' : 'evt', t: actualScanNote },
   ]);
 
   res.json({
+    preset: presetKey,
+    presetLabel: preset.label,
+    table: preset.table,
+    indexName: preset.indexName,
+    columns: preset.columns,
     indexActive: simulatedIndexActive,
-    totalRows: totalCount || 30,
-    matchedRows: (matching || []).length,
+    totalRows,
+    matchedRows,
     measuredMs: queryMs,
+    plannerMode: totalRows < 100 ? 'Seq Scan (small-table planner cost)' : (simulatedIndexActive ? `Index Scan (${preset.indexName})` : 'Sequential Scan'),
     ddl,
-    explainSql,
+    explainSql: preset.sql,
     inspectorEvents,
   });
 });
@@ -1867,6 +2050,17 @@ app.post('/api/demo/reset', requireAuth, requireRoles('Admin'), async (req, res)
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+registerInspectorAndDirectoryRoutes(app, {
+  supabase,
+  requireAuth,
+  requireRoles,
+  pushInspectorEvents,
+  getWardenHostelId,
+  enrichStaffList,
+  staffDutyStatus: STAFF_DUTY_STATUS,
+  inspectorState,
 });
 
 // ─────────────────────────────────────────────────────────────────────────

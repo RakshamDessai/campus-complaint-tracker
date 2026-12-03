@@ -2,11 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useComplaints } from '../../context/ComplaintContext';
+import { useDbInspector } from '../../context/DbInspectorContext';
 import { useToast } from '../../context/ToastContext';
 
 export default function Sidebar() {
   const { session, profile, role, logout } = useAuth();
   const { notifications, unreadCount, markAllNotificationsRead } = useComplaints();
+  const { inspectorOpen, setInspectorOpen } = useDbInspector();
   const { toast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -29,7 +31,7 @@ export default function Sidebar() {
 
   const handleNewComplaint = () => {
     if (!session) {
-      navigate('/login');
+      navigate('/login?mode=student&next=%2Fworkspace%3Fnew%3D1');
       return;
     }
     navigate('/workspace?new=1');
@@ -37,13 +39,22 @@ export default function Sidebar() {
 
   const handleLogout = async () => {
     setNotifOpen(false);
+    setInspectorOpen(false);
     await logout();
     toast.info('Signed out cleanly.');
     navigate('/');
   };
 
-  const isNavActive = (path) => {
+  const searchParams = new URLSearchParams(location.search);
+  const viewParam = searchParams.get('view') || 'queue';
+
+  const isNavActive = (path, expectedView = null) => {
     if (path === '/') return location.pathname === '/';
+    if (path === '/workspace') {
+      if (!location.pathname.startsWith('/workspace')) return false;
+      if (!expectedView) return viewParam === 'queue';
+      return viewParam === expectedView;
+    }
     return location.pathname.startsWith(path);
   };
 
@@ -51,23 +62,23 @@ export default function Sidebar() {
     ? `${profile.first_name || ''} ${profile.last_name || ''}`.trim()
     : '';
 
-  const canViewOpsPages = Boolean(session && (role === 'Warden' || role === 'Admin'));
-  const canFileComplaint = !session || role === 'Student' || role === 'Admin';
-  const complaintsLabel = role === 'Student'
+  const isWardenOrAdmin = Boolean(session && (role === 'Warden' || role === 'Admin'));
+  const isAdmin = Boolean(session && role === 'Admin');
+  const isStudent = Boolean(session && role === 'Student');
+  const isStaff = Boolean(session && role === 'Staff');
+
+  const queueLabel = isStudent
     ? 'My complaints'
-    : role === 'Staff'
-      ? 'Assigned work'
+    : isStaff
+      ? 'My work queue'
       : role === 'Warden'
         ? 'Hostel queue'
-        : 'Complaints';
+        : 'All complaints';
 
   return (
     <aside className="side">
-      <NavLink to="/" className="brand">
-        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-          <rect x="5" y="3" width="18" height="22" rx="3" fill="none" stroke="currentColor" strokeWidth="1.6" />
-          <path d="M9 9h10M9 13h10M9 17h6" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" />
-        </svg>
+      <NavLink to={session ? '/workspace?view=dashboard' : '/'} className="brand">
+        <img src="/logo.png" alt="Campus Grievance Tracker" className="brand-logo" />
         <div>
           <b>Grievance Tracker</b>
           <small>Campus &amp; Hostel Support</small>
@@ -75,54 +86,105 @@ export default function Sidebar() {
       </NavLink>
 
       <nav className="nav" aria-label="Pages">
-        <button
-          type="button"
-          onClick={() => navigate('/')}
-          aria-current={isNavActive('/') ? 'page' : 'false'}
-        >
-          <svg viewBox="0 0 16 16">
-            <path d="M2 7.5 8 2.5l6 5M3.5 6.5V13h9V6.5" />
-          </svg>
-          Home
-        </button>
+        {!session ? (
+          <>
+            <button type="button" onClick={() => navigate('/')} aria-current={isNavActive('/') ? 'page' : 'false'}>
+              <svg viewBox="0 0 16 16"><path d="M2 7.5 8 2.5l6 5M3.5 6.5V13h9V6.5" /></svg>
+              Home
+            </button>
+            <button type="button" onClick={() => navigate('/login?mode=student')} aria-current={location.pathname === '/login' ? 'page' : 'false'}>
+              <svg viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13c.8-2.4 2.8-3.5 5-3.5s4.2 1.1 5 3.5" /></svg>
+              Student Login
+            </button>
+            <button type="button" onClick={() => navigate('/staff-login')} aria-current={location.pathname === '/staff-login' ? 'page' : 'false'}>
+              <svg viewBox="0 0 16 16"><rect x="2.5" y="4" width="11" height="9" rx="1.5" /><path d="M5.5 4V2.5h5V4" /></svg>
+              Staff / Admin
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => navigate('/workspace?view=dashboard')}
+              aria-current={isNavActive('/workspace', 'dashboard') ? 'page' : 'false'}
+            >
+              <svg viewBox="0 0 16 16"><path d="M2 7.5 8 2.5l6 5M3.5 6.5V13h9V6.5" /></svg>
+              Dashboard
+            </button>
 
-        <button
-          type="button"
-          onClick={() => navigate('/workspace')}
-          aria-current={isNavActive('/workspace') || isNavActive('/student') || isNavActive('/staff') || isNavActive('/warden') || isNavActive('/admin') ? 'page' : 'false'}
-        >
-          <svg viewBox="0 0 16 16">
-            <rect x="2" y="3" width="12" height="10" rx="1.5" />
-            <path d="M6 3v10" />
-          </svg>
-          {complaintsLabel}
-        </button>
+            <button
+              type="button"
+              onClick={() => navigate('/workspace')}
+              aria-current={isNavActive('/workspace', 'queue') ? 'page' : 'false'}
+            >
+              <svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M6 3v10" /></svg>
+              {queueLabel}
+            </button>
 
-        {canViewOpsPages && (
-          <button
-            type="button"
-            onClick={() => navigate('/audit-log')}
-            aria-current={isNavActive('/audit-log') ? 'page' : 'false'}
-          >
-            <svg viewBox="0 0 16 16">
-              <circle cx="8" cy="8" r="5.5" />
-              <path d="M8 5v3.2l2 1.3" />
-            </svg>
-            Activity log
-          </button>
-        )}
+            {isStaff && (
+              <button
+                type="button"
+                onClick={() => navigate('/workspace?view=history')}
+                aria-current={isNavActive('/workspace', 'history') ? 'page' : 'false'}
+              >
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
+                Work history
+              </button>
+            )}
 
-        {canViewOpsPages && (
-          <button
-            type="button"
-            onClick={() => navigate('/insights')}
-            aria-current={isNavActive('/insights') ? 'page' : 'false'}
-          >
-            <svg viewBox="0 0 16 16">
-              <path d="M2.5 13V9M6.5 13V5M10.5 13V7M14.5 13V3" />
-            </svg>
-            Analytics
-          </button>
+            {isWardenOrAdmin && (
+              <button
+                type="button"
+                onClick={() => navigate('/insights')}
+                aria-current={isNavActive('/insights') ? 'page' : 'false'}
+              >
+                <svg viewBox="0 0 16 16"><path d="M2.5 13V9M6.5 13V5M10.5 13V7M14.5 13V3" /></svg>
+                Analytics
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => navigate('/management')}
+                aria-current={isNavActive('/management') ? 'page' : 'false'}
+              >
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.2" /><path d="M3 13c.8-2.2 2.8-3.2 5-3.2s4.2 1 5 3.2" /></svg>
+                Management
+              </button>
+            )}
+
+            {isWardenOrAdmin && (
+              <button
+                type="button"
+                onClick={() => navigate('/audit-log')}
+                aria-current={isNavActive('/audit-log') ? 'page' : 'false'}
+              >
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
+                Activity log
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              aria-current={isNavActive('/profile') ? 'page' : 'false'}
+            >
+              <svg viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.5" /><path d="M3.5 13.2a4.8 4.8 0 0 1 9 0" /></svg>
+              My profile
+            </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setInspectorOpen((v) => !v)}
+                aria-current={inspectorOpen ? 'page' : 'false'}
+              >
+                <svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="2" /><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" /></svg>
+                Database
+              </button>
+            )}
+          </>
         )}
       </nav>
 
@@ -204,7 +266,7 @@ export default function Sidebar() {
           <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
         </button>
 
-        {canFileComplaint && (
+        {isStudent && (
           <button type="button" className="btn primary" onClick={handleNewComplaint}>
             + New complaint
           </button>

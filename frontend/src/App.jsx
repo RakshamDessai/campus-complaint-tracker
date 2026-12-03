@@ -11,6 +11,8 @@ import WorkspacePage from './pages/WorkspacePage';
 import ScenariosPage from './pages/ScenariosPage';
 import AuditLogPage from './pages/AuditLogPage';
 import InsightsPage from './pages/InsightsPage';
+import ManagementPage from './pages/ManagementPage';
+import ProfilePage from './pages/ProfilePage';
 import LoginPage from './pages/LoginPage';
 
 export default function App() {
@@ -28,10 +30,12 @@ export default function App() {
                   <Route path="/scenarios" element={<ScenariosPage />} />
                   <Route path="/audit-log" element={<AuditLogPage />} />
                   <Route path="/insights" element={<InsightsPage />} />
+                  <Route path="/management" element={<ManagementPage />} />
+                  <Route path="/profile" element={<ProfilePage />} />
                   <Route path="/login" element={<LoginPage defaultMode="student" />} />
                   <Route path="/staff-login" element={<LoginPage defaultMode="staff" />} />
 
-                  {/* Legacy portal route aliases redirect cleanly to Workspace / Insights */}
+                  {/* Legacy portal route aliases */}
                   <Route path="/student/*" element={<Navigate to="/workspace" replace />} />
                   <Route path="/staff/*" element={<Navigate to="/workspace" replace />} />
                   <Route path="/warden/*" element={<Navigate to="/workspace" replace />} />

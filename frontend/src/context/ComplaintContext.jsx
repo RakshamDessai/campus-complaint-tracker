@@ -141,16 +141,15 @@ export function ComplaintProvider({ children }) {
     };
   }, [session?.token, refreshComplaints, fetchNotifications]);
 
-  const addComplaint = useCallback(async ({ categoryId, description, studentId }) => {
+  const addComplaint = useCallback(async (payload) => {
     setError(null);
     const result = await fileComplaint({
-      description,
-      categoryId,
-      studentId: studentId || profile?.student_id || 1,
+      ...payload,
+      categoryId: parseInt(payload.categoryId, 10) || 1,
     });
     await Promise.all([refreshComplaints({ silent: true }), fetchNotifications()]);
     return result.complaint;
-  }, [profile, refreshComplaints, fetchNotifications]);
+  }, [refreshComplaints, fetchNotifications]);
 
   const updateStatus = useCallback(async (complaintId, newStatus, remarks = '') => {
     try {

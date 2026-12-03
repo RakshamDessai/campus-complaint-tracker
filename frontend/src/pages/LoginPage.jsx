@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { studentSignIn, studentSignUp, staffSignIn } from '../lib/auth';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -12,21 +12,26 @@ const DEFAULT_HOSTELS = [
 ];
 
 const QUICK_ACCOUNTS = [
-  { mode: 'student', label: 'Student · Raksham Dessai', email: 'raksham.dessai@campus.edu', pass: 'password123', sub: 'Room A-204' },
-  { mode: 'student', label: 'Student · Chirag S.', email: 'simepurushkarchirag84@gmail.com', pass: 'password123', sub: 'Room A-21' },
-  { mode: 'staff', label: 'Warden · Sunita Borkar', email: 'sunita.borkar@campus.edu', pass: 'admin123', sub: 'Mandovi Hostel' },
-  { mode: 'staff', label: 'Staff · Anil Pai', email: 'anil.pai@campus.edu', pass: 'admin123', sub: 'Electrician' },
-  { mode: 'staff', label: 'Admin · Rajesh Gawas', email: 'rajesh.gawas@campus.edu', pass: 'admin123', sub: 'System Admin' },
+  { mode: 'student', label: 'Student · Raksham Dessai', email: 'raksham.dessai@campus.edu', pass: 'password123', sub: 'Mandovi Hostel · A-204' },
+  { mode: 'student', label: 'Student · Chirag S.', email: 'simepurushkarchirag84@gmail.com', pass: 'password123', sub: 'Mandovi Hostel · A-21' },
+  { mode: 'staff', label: 'Warden · Sunita Borkar', email: 'sunita.borkar@campus.edu', pass: 'admin123', sub: 'Mandovi Hostel Warden' },
+  { mode: 'staff', label: 'Technician · Anil Pai', email: 'anil.pai@campus.edu', pass: 'admin123', sub: 'Electrical Dept' },
+  { mode: 'staff', label: 'Admin · Rajesh Gawas', email: 'rajesh.gawas@campus.edu', pass: 'admin123', sub: 'Central Administrator' },
 ];
 
 export default function LoginPage({ defaultMode = 'student' }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { session, profile, role: currentRole, loginUser, logout } = useAuth();
   const { toast } = useToast();
 
-  const initialMode = location.pathname === '/staff-login' ? 'staff' : defaultMode;
+  const urlMode = searchParams.get('mode');
+  const initialMode = location.pathname === '/staff-login'
+    ? 'staff'
+    : (urlMode && ['student', 'register', 'staff'].includes(urlMode) ? urlMode : defaultMode);
   const [mode, setMode] = useState(initialMode); // 'student' | 'register' | 'staff'
+  const nextUrl = searchParams.get('next') || '/workspace?view=dashboard';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -43,10 +48,13 @@ export default function LoginPage({ defaultMode = 'student' }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    const paramMode = searchParams.get('mode');
     if (location.pathname === '/staff-login') {
       setMode('staff');
+    } else if (paramMode && ['student', 'register', 'staff'].includes(paramMode)) {
+      setMode(paramMode);
     }
-  }, [location.pathname]);
+  }, [location.pathname, searchParams]);
 
   useEffect(() => {
     let active = true;
@@ -110,7 +118,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
         }
         loginUser(res.session.token, res.profile, 'Student');
         toast.success(`Registered ${res.profile.first_name} ${res.profile.last_name} and signed in!`);
-        navigate('/workspace');
+        navigate(nextUrl.startsWith('/') ? nextUrl : '/workspace?view=dashboard');
       } else if (mode === 'staff') {
         if (!cleanEmail || !cleanPass) {
           setError('Please enter your official email (or Staff ID) and password.');
@@ -123,7 +131,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
         }
         loginUser(res.session.token, res.profile, res.role);
         toast.success(`Signed in as ${res.profile.first_name} ${res.profile.last_name} (${res.role})`);
-        navigate('/workspace');
+        navigate('/workspace?view=dashboard');
       } else {
         if (!cleanEmail || !cleanPass) {
           setError('Please enter your campus email and password.');
@@ -136,7 +144,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
         }
         loginUser(res.session.token, res.profile, 'Student');
         toast.success(`Welcome back, ${res.profile.first_name} ${res.profile.last_name}!`);
-        navigate('/workspace');
+        navigate(nextUrl.startsWith('/') ? nextUrl : '/workspace?view=dashboard');
       }
     } finally {
       clearTimeout(wakeTimer);
@@ -388,7 +396,7 @@ export default function LoginPage({ defaultMode = 'student' }) {
                   </span>
                 </span>
                 <span className="mono" style={{ fontSize: '11px', color: 'var(--accent)' }}>
-                  {acc.pass}
+                  Fill →
                 </span>
               </button>
             ))}

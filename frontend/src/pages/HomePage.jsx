@@ -1,5 +1,5 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 export const COMPETITION_SCENARIOS = [
@@ -304,7 +304,11 @@ function WorkflowArt({ index }) {
 
 export default function HomePage() {
   const navigate = useNavigate();
-  const { session, role } = useAuth();
+  const { session, loading } = useAuth();
+
+  if (!loading && session) {
+    return <Navigate to="/workspace?view=dashboard" replace />;
+  }
 
   return (
     <>
@@ -317,26 +321,32 @@ export default function HomePage() {
             ignored<span className="dot">.</span>
           </h1>
           <p className="lede">
-            No more lost messages in hostel WhatsApp groups. File maintenance, Wi-Fi, mess, or room complaints in seconds and follow every repair step until it&apos;s resolved.
+            Report hostel, classroom, lab, mess, or campus Wi-Fi issues in seconds and track every step from intake to verified repair. Sign in for your role portal below.
           </p>
           <div className="row">
-            <button type="button" className="btn primary" onClick={() => navigate('/workspace')}>
-              {session ? 'Open portal' : 'View complaints'}
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => navigate('/login?mode=student&next=%2Fworkspace%3Fnew%3D1')}
+            >
+              File a complaint (Student Login)
             </button>
             <button
               type="button"
               className="btn"
-              onClick={() => navigate(session ? '/workspace?new=1' : '/login')}
+              onClick={() => navigate('/login?mode=register')}
             >
-              + File a complaint
+              Student Register
             </button>
-            {!session && (
-              <button type="button" className="btn" onClick={() => navigate('/login')}>
-                Sign in / Register
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => navigate('/staff-login')}
+            >
+              Staff / Warden / Admin Login
+            </button>
           </div>
-          <span className="tag">Hostel · Mess · Academics · Infrastructure · IT</span>
+          <span className="tag">Hostel · Classroom · Labs · Mess · IT · Campus</span>
         </div>
 
         <div className="hero-art">
@@ -345,7 +355,7 @@ export default function HomePage() {
       </section>
 
       <div className="section-head">
-        <span className="eyebrow">How it works</span>
+        <span className="eyebrow">Role portals</span>
       </div>
 
       <div className="cards">
@@ -356,18 +366,18 @@ export default function HomePage() {
             </div>
           </div>
           <div className="body">
-            <h3>1. Report in seconds</h3>
-            <span className="sub">Students &amp; Residents</span>
+            <h3>1. Students &amp; Residents</h3>
+            <span className="sub">Report &amp; Track Issues</span>
             <p className="desc">
-              Submit hostel electrical, plumbing, Wi-Fi, or mess issues with clear tracking from intake to verified repair.
+              Submit campus-wide complaints with exact location &amp; photo details, monitor SLA deadlines, and rate resolved fixes.
             </p>
           </div>
           <button
             type="button"
             className="go"
-            onClick={() => navigate(session ? '/workspace?new=1' : '/login')}
+            onClick={() => navigate('/login?mode=student&next=%2Fworkspace%3Fview%3Ddashboard')}
           >
-            <span>{session ? 'File a complaint' : 'Sign in to file'}</span>
+            <span>Student sign in / register</span>
             <span aria-hidden="true">→</span>
           </button>
         </article>
@@ -379,18 +389,18 @@ export default function HomePage() {
             </div>
           </div>
           <div className="body">
-            <h3>2. Assigned with clear SLAs</h3>
-            <span className="sub">Wardens &amp; Technicians</span>
+            <h3>2. Technicians &amp; Wardens</h3>
+            <span className="sub">Work Queue &amp; Hostel Dispatch</span>
             <p className="desc">
-              Tickets dispatch automatically to available staff and escalate cleanly if service deadlines pass without action.
+              Maintenance staff update assigned work orders while Wardens dispatch technicians, monitor hostel SLAs, and resolve escalations.
             </p>
           </div>
           <button
             type="button"
             className="go"
-            onClick={() => navigate('/workspace')}
+            onClick={() => navigate('/staff-login?role=staff&next=%2Fworkspace%3Fview%3Ddashboard')}
           >
-            <span>Open complaints portal</span>
+            <span>Staff &amp; Warden sign in</span>
             <span aria-hidden="true">→</span>
           </button>
         </article>
@@ -402,18 +412,18 @@ export default function HomePage() {
             </div>
           </div>
           <div className="body">
-            <h3>3. Hotspots &amp; transparency</h3>
-            <span className="sub">Wardens &amp; Administration</span>
+            <h3>3. Central Administration</h3>
+            <span className="sub">Heatmaps, SLA &amp; Governance</span>
             <p className="desc">
-              Spot recurring block problems early, balance technician workload, review activity logs, and export CSV reports.
+              Compare hostel hotspots and staff workloads with interactive heatmaps, configure SLAs, manage rosters, and export CSV reports.
             </p>
           </div>
           <button
             type="button"
             className="go"
-            onClick={() => navigate(role === 'Warden' || role === 'Admin' ? '/insights' : '/workspace')}
+            onClick={() => navigate('/staff-login?role=admin&next=%2Fworkspace%3Fview%3Ddashboard')}
           >
-            <span>{role === 'Warden' || role === 'Admin' ? 'Open analytics' : 'Track your tickets'}</span>
+            <span>Admin portal sign in</span>
             <span aria-hidden="true">→</span>
           </button>
         </article>
