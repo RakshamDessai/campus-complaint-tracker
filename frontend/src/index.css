@@ -1220,6 +1220,8 @@ table.log td.by {
     padding-top: 0;
     border-top: 0;
     flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 6px;
   }
