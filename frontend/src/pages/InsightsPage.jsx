@@ -46,7 +46,15 @@ export default function InsightsPage() {
     }
   }, [authLoading, session?.token, role]);
 
-  if (!authLoading && !session) {
+  if (authLoading) {
+    return (
+      <div className="panel" style={{ padding: '28px', maxWidth: '560px', margin: '24px auto' }}>
+        <p style={{ color: 'var(--muted)' }}>Verifying portal permissions...</p>
+      </div>
+    );
+  }
+
+  if (!session) {
     return (
       <div className="panel" style={{ padding: '28px', maxWidth: '560px', margin: '24px auto' }}>
         <span className="eyebrow">Authentication required</span>
@@ -63,7 +71,7 @@ export default function InsightsPage() {
     );
   }
 
-  if (!authLoading && !isAuthorized) {
+  if (!isAuthorized) {
     return (
       <div className="panel" style={{ padding: '28px', maxWidth: '560px', margin: '24px auto' }}>
         <span className="eyebrow">Access restricted</span>
