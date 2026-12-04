@@ -29,7 +29,7 @@ export default function DatabaseInspector() {
     setInspectorTab,
   } = useDbInspector();
   const { advanceDemoDay, resetDemoData } = useComplaints();
-  const { session, role } = useAuth();
+  const { session } = useAuth();
   const { toast } = useToast();
   const outRef = useRef(null);
 
@@ -49,34 +49,27 @@ export default function DatabaseInspector() {
   const [projectorFont, setProjectorFont] = useState(false);
   const [overview, setOverview] = useState(null);
 
-  const isAdmin = Boolean(session && role === 'Admin');
-
   const refreshOverview = async () => {
-    if (!isAdmin) return;
+    if (!session) return;
     try {
       const data = await getInspectorOverview();
       setOverview(data);
     } catch {
-      // ignore transient
+      // ignore transient or unauthenticated overview requests
     }
   };
 
   useEffect(() => {
-    if (inspectorOpen && isAdmin) {
+    if (inspectorOpen && session) {
       refreshOverview();
     }
-  }, [inspectorOpen, inspectorTab, isAdmin]);
+  }, [inspectorOpen, inspectorTab, session]);
 
   useEffect(() => {
     if (outRef.current && inspectorOpen && inspectorTab === 'activity') {
       outRef.current.scrollTop = outRef.current.scrollHeight;
     }
   }, [logs, inspectorOpen, inspectorTab]);
-
-  // STRICT RBAC: Only Admin sees or accesses the DBMS Inspector
-  if (!isAdmin) {
-    return null;
-  }
 
   const handleRunExplain = async (toggleIndex = false) => {
     setRunningExplain(true);

@@ -39,7 +39,6 @@ export default function Sidebar() {
 
   const handleLogout = async () => {
     setNotifOpen(false);
-    setInspectorOpen(false);
     await logout();
     toast.info('Signed out cleanly.');
     navigate('/');
@@ -99,6 +98,14 @@ export default function Sidebar() {
             <button type="button" onClick={() => navigate('/staff-login')} aria-current={location.pathname === '/staff-login' ? 'page' : 'false'}>
               <svg viewBox="0 0 16 16"><rect x="2.5" y="4" width="11" height="9" rx="1.5" /><path d="M5.5 4V2.5h5V4" /></svg>
               Staff / Admin
+            </button>
+            <button
+              type="button"
+              onClick={() => setInspectorOpen((v) => !v)}
+              aria-current={inspectorOpen ? 'page' : 'false'}
+            >
+              <svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="2" /><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" /></svg>
+              Database
             </button>
           </>
         ) : (
@@ -174,16 +181,14 @@ export default function Sidebar() {
               My profile
             </button>
 
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setInspectorOpen((v) => !v)}
-                aria-current={inspectorOpen ? 'page' : 'false'}
-              >
-                <svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="2" /><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" /></svg>
-                Database
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setInspectorOpen((v) => !v)}
+              aria-current={inspectorOpen ? 'page' : 'false'}
+            >
+              <svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="2" /><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" /></svg>
+              Database
+            </button>
           </>
         )}
       </nav>

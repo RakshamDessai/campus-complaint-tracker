@@ -45,8 +45,8 @@ export default function WardenHostelDashboard() {
   });
 
   const unassigned = filteredComplaints.filter(t => (
-    t.status === 'Open' || t.Status === 'Open' || 
-    t.status === 'Logged' || t.Status === 'Logged' || 
+    t.status === 'Open' || t.Status === 'Open' ||
+    t.status === 'Logged' || t.Status === 'Logged' ||
     (!t.assigned_staff && !t.Assigned_Staff)
   ));
   const escalations = filteredComplaints.filter(t => t.is_escalated || t.Is_Escalated || t.status === 'Escalated' || t.Status === 'Escalated');
@@ -83,7 +83,7 @@ export default function WardenHostelDashboard() {
 
   return (
     <div className="space-y-6">
-      
+
       {/* Hostel Banner */}
       <div className="bg-white rounded-xl p-6 border border-slate-200 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
@@ -160,9 +160,8 @@ export default function WardenHostelDashboard() {
                   badge: 'Campus Block'
                 });
               }}
-              className={`px-3 py-1 rounded-md transition-colors ${
-                activeHostelFilter === h ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={`px-3 py-1 rounded-md transition-colors ${activeHostelFilter === h ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
             >
               {h} Hostel
             </button>
@@ -260,14 +259,14 @@ export default function WardenHostelDashboard() {
       <AnimatePresence>
         {selectedTicket && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setSelectedTicket(null)}
               className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm cursor-pointer"
             />
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, scale: 0.92, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.92, y: 15 }}
@@ -279,8 +278,8 @@ export default function WardenHostelDashboard() {
                   <span className="text-[10px] font-bold text-indigo-600 uppercase">Technician Dispatch</span>
                   <h3 className="font-bold text-slate-900 text-base">Assign Maintenance Staff</h3>
                 </div>
-                <button 
-                  onClick={() => setSelectedTicket(null)} 
+                <button
+                  onClick={() => setSelectedTicket(null)}
                   className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 font-bold transition-colors"
                 >
                   ✕
